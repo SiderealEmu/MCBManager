@@ -46,6 +46,9 @@ class Config:
         self._save_timer: Optional[threading.Timer] = None
         self._save_lock = threading.Lock()
         self._dirty = False
+        # In-memory copy of the keyring password. The SFTP layer reads the
+        # password on every operation, and an OS keyring lookup can be slow.
+        self._sftp_password_cache: Optional[str] = None
         self._load()
         self._migrate_legacy_sftp_password()
 
@@ -215,15 +218,20 @@ class Config:
     @property
     def sftp_password(self) -> str:
         """Get configured SFTP password."""
+        if self._sftp_password_cache is not None:
+            return self._sftp_password_cache
+
         password = self._get_sftp_password_from_keyring()
-        if password is not None:
-            return password
-        return self._config.get("sftp_password", "")
+        if password is None:
+            password = self._config.get("sftp_password", "")
+        self._sftp_password_cache = password
+        return password
 
     @sftp_password.setter
     def sftp_password(self, value: str) -> None:
         """Set SFTP password."""
         password = value or ""
+        self._sftp_password_cache = password
         if self._set_sftp_password_in_keyring(password):
             if "sftp_password" in self._config:
                 self._config.pop("sftp_password", None)
@@ -414,6 +422,8 @@ class Config:
     @last_known_server_version.setter
     def last_known_server_version(self, value: Optional[str]) -> None:
         """Set the last known server version."""
+        if self._config.get("last_known_server_version") == value:
+            return
         self._config["last_known_server_version"] = value
         self.save()
 

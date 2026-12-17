@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
 from ..config import config
-from ..server import get_server_version, server_fs
+from ..server import get_cached_server_version, server_fs
+from ..server.status import parse_version
 from .models import Addon, PackType, load_json_text_with_comments, load_json_with_comments
 
 # Progress callback type: (current_step, total_steps, message, optional_step_progress)
@@ -79,20 +80,14 @@ class AddonImporter:
             If compatible, warning_message is None.
             If server version cannot be determined, returns (True, None) to allow import.
         """
-        # Try to get live server version first
-        server_version = get_server_version()
+        # Use the version the background status poll last saw. A live query
+        # here could stall the install step for as long as the server takes
+        # to answer (issue #2).
+        server_version = get_cached_server_version()
+        min_engine_version = parse_version(min_engine_version)
 
-        # If server is offline, try to use cached version from config
-        if server_version is None:
-            cached_version = config.last_known_server_version
-            if cached_version:
-                try:
-                    server_version = [int(p) for p in cached_version.split(".")[:3]]
-                except (ValueError, AttributeError):
-                    server_version = None
-
-        if server_version is None:
-            # Can't determine server version, allow import without warning
+        if server_version is None or min_engine_version is None:
+            # Can't determine versions, allow import without warning
             return True, None
 
         if cls.compare_versions(min_engine_version, server_version) > 0:

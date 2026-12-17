@@ -7,6 +7,8 @@ from enum import Enum
 from pathlib import Path
 from typing import ClassVar, List, Optional, Set
 
+from ..server.status import get_cached_server_version, parse_version
+
 
 def strip_json_comments(text: str) -> str:
     """Remove JavaScript-style comments from JSON text.
@@ -139,28 +141,18 @@ class Addon:
         Returns True if compatible or if server version cannot be determined.
         Returns False if addon's min_engine_version exceeds server version.
         """
-        from ..server import get_server_version
-        from ..config import config
-
-        # Try to get live server version first
-        server_version = get_server_version()
-
-        # If server is offline, try to use cached version from config
-        if server_version is None:
-            cached_version = config.last_known_server_version
-            if cached_version:
-                try:
-                    server_version = [int(p) for p in cached_version.split(".")[:3]]
-                except (ValueError, AttributeError):
-                    server_version = None
+        # This runs for every addon card on the UI thread, so it must never
+        # touch the network. The background status poll keeps this cache fresh.
+        server_version = get_cached_server_version()
 
         if server_version is None:
             # Can't determine server version, assume compatible
             return True
 
-        # Compare versions
-        min_ver = self.min_engine_version + [0] * (3 - len(self.min_engine_version))
-        srv_ver = server_version + [0] * (3 - len(server_version))
+        min_ver = parse_version(self.min_engine_version)
+        if min_ver is None:
+            return True
+        srv_ver = (list(server_version) + [0, 0, 0])[:3]
 
         for a, b in zip(min_ver, srv_ver):
             if a < b:
@@ -237,8 +229,9 @@ class Addon:
             if cls._is_placeholder_name(name):
                 name = str(pack_path).replace("\\", "/").rstrip("/").split("/")[-1]
 
-            if isinstance(version, str):
-                version = [int(v) for v in version.split(".")]
+            # Manifests may give versions as "1.20.0" strings or lists.
+            version = parse_version(version) or [1, 0, 0]
+            min_engine_version = parse_version(min_engine_version) or [1, 0, 0]
 
             author = header.get("author", "")
             if not author:

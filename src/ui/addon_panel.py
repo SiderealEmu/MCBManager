@@ -2,6 +2,7 @@
 
 import threading
 from collections import deque
+import queue
 from pathlib import Path
 from tkinter import messagebox
 from typing import Callable, Dict, List, Optional, Tuple
@@ -76,8 +77,34 @@ class AddonPanel(ctk.CTkFrame):
         self.development_resource_tab: Optional[ctk.CTkFrame] = None
         self.development_resource_scroll: Optional[ctk.CTkScrollableFrame] = None
         self._dev_normal_conflict_keys: set = set()
+        # World file edits (enable, disable, load order) run here, one at a
+        # time and in click order, so SFTP round trips never block the UI.
+        self._world_op_queue: "queue.Queue" = queue.Queue()
+        threading.Thread(
+            target=self._world_op_worker, name="mcb-world-op", daemon=True
+        ).start()
 
         self._create_widgets()
+
+    def _run_world_op(
+        self,
+        work: Callable[[AddonManager], object],
+        on_done: Callable[[object, Optional[BaseException]], None],
+    ) -> None:
+        """Run a world-file change in the background, then call on_done on the UI thread."""
+        self._world_op_queue.put((self.addon_manager, work, on_done))
+
+    def _world_op_worker(self) -> None:
+        """Background loop that runs queued world-file changes in order."""
+        while True:
+            manager, work, on_done = self._world_op_queue.get()
+            try:
+                result, error = work(manager), None
+            except Exception as exc:  # reported to on_done
+                result, error = None, exc
+            self._run_on_ui_thread(
+                lambda cb=on_done, r=result, e=error: cb(r, e)
+            )
 
     def _get_delete_state(self, addon_uuid: str) -> Optional[str]:
         """Get queue/deletion state for an addon UUID."""
@@ -185,14 +212,27 @@ class AddonPanel(ctk.CTkFrame):
         else:
             self._addon_cards_by_uuid[addon_uuid].append(card)
 
+    def show_downloaded_icons(self) -> None:
+        """Show pack icons that finished downloading after the list was drawn."""
+        for cards in self._addon_cards_by_uuid.values():
+            for card in cards:
+                try:
+                    card.load_icon_if_ready()
+                except Exception:
+                    pass
+
     def _set_delete_state_visual(self, addon_uuid: str, state: Optional[str]) -> None:
         """Update deletion state on visible cards without rebuilding the full list."""
         for card in self._addon_cards_by_uuid.get(addon_uuid, []):
             card.set_deletion_state(state)
 
     def _is_server_running(self) -> bool:
-        """Check if the server is currently running."""
-        self.server_monitor.check_status()
+        """Return whether the server was running at the last status poll.
+
+        The server panel polls every few seconds in the background. Checking
+        again here meant a status query (SFTP) or a process listing (local) on
+        the UI thread for every click, which froze the window.
+        """
         return self.server_monitor.is_running
 
     def _show_server_running_warning(self) -> None:
@@ -585,27 +625,11 @@ class AddonPanel(ctk.CTkFrame):
     def _read_world_pack_positions(
         self, world_name: str, filename: str
     ) -> Dict[str, int]:
-        """Read a world's pack file once and return pack_id -> load-order index."""
-        pack_file = server_fs.join("worlds", world_name, filename)
-        if not server_fs.exists(pack_file):
-            return {}
-
+        """Return pack_id -> load-order index (cached by the addon manager)."""
         try:
-            packs = server_fs.read_json(pack_file)
+            return self.addon_manager.get_world_pack_positions(world_name, filename)
         except Exception:
             return {}
-
-        positions: Dict[str, int] = {}
-        if not isinstance(packs, list):
-            return positions
-
-        for idx, pack in enumerate(packs):
-            if not isinstance(pack, dict):
-                continue
-            pack_id = pack.get("pack_id")
-            if pack_id:
-                positions[pack_id] = idx
-        return positions
 
     def _on_search_change(self, event=None) -> None:
         """Handle search entry change with debouncing."""
@@ -969,17 +993,20 @@ class AddonPanel(ctk.CTkFrame):
             self.refresh()  # Reset the toggle switch
             return
 
-        if enabled:
-            success = self.addon_manager.enable_addon(addon, self.selected_world)
-            action = "enabled"
-        else:
-            success = self.addon_manager.disable_addon(addon, self.selected_world)
-            action = "disabled"
+        world = self.selected_world
+        action = "enable" if enabled else "disable"
 
-        if success:
+        def work(manager: AddonManager) -> bool:
+            if enabled:
+                return manager.enable_addon(addon, world)
+            return manager.disable_addon(addon, world)
+
+        def done(success, error) -> None:
             self.refresh()
-        else:
-            messagebox.showerror("Error", f"Failed to {action[:-1]} addon.")
+            if not success:
+                messagebox.showerror("Error", f"Failed to {action} addon.")
+
+        self._run_world_op(work, done)
 
     def _on_addon_delete(self, addon: Addon) -> None:
         """Handle addon deletion."""
@@ -1050,9 +1077,11 @@ class AddonPanel(ctk.CTkFrame):
         if not self.selected_world:
             return
 
-        success = self.addon_manager.move_addon_priority(addon, self.selected_world, -1)
-        if success:
-            self.refresh()
+        world = self.selected_world
+        self._run_world_op(
+            lambda manager: manager.move_addon_priority(addon, world, -1),
+            lambda success, error: self.refresh() if success else None,
+        )
 
     def _on_move_down(self, addon: Addon) -> None:
         """Handle move down button click (decrease priority)."""
@@ -1066,9 +1095,11 @@ class AddonPanel(ctk.CTkFrame):
         if not self.selected_world:
             return
 
-        success = self.addon_manager.move_addon_priority(addon, self.selected_world, +1)
-        if success:
-            self.refresh()
+        world = self.selected_world
+        self._run_world_op(
+            lambda manager: manager.move_addon_priority(addon, world, +1),
+            lambda success, error: self.refresh() if success else None,
+        )
 
     def _show_import_dialog(self) -> None:
         """Show the import addon dialog."""
@@ -1112,20 +1143,19 @@ class AddonPanel(ctk.CTkFrame):
             + self.addon_manager.get_development_resource_packs()
         )
 
-        # Enable imported packs
-        # imported_packs is List[Tuple[folder_name, PackType]]
-        for folder_name, pack_type in imported_packs:
-            # Find the addon by matching folder name
-            for addon in all_packs:
-                if addon.folder_name == folder_name and addon.pack_type == pack_type:
-                    if not self.addon_manager.is_addon_enabled_in_world(
-                        addon, self.selected_world
-                    ):
-                        self.addon_manager.enable_addon(addon, self.selected_world)
-                    break
+        world = self.selected_world
 
-        # Update the UI
-        self.refresh()
+        def work(manager: AddonManager) -> None:
+            # imported_packs is List[Tuple[folder_name, PackType]]
+            for folder_name, pack_type in imported_packs:
+                # Find the addon by matching folder name
+                for addon in all_packs:
+                    if addon.folder_name == folder_name and addon.pack_type == pack_type:
+                        if not manager.is_addon_enabled_in_world(addon, world):
+                            manager.enable_addon(addon, world)
+                        break
+
+        self._run_world_op(work, lambda result, error: self.refresh())
 
     def _request_data_refresh(
         self, on_complete: Optional[Callable[[], None]] = None
@@ -1213,29 +1243,34 @@ class AddonPanel(ctk.CTkFrame):
             )
             return
 
-        # Enable each pack
-        enabled_count = 0
-        failed_count = 0
+        world = self.selected_world
 
-        for pack in disabled_packs:
-            if self.addon_manager.enable_addon(pack, self.selected_world):
-                enabled_count += 1
+        def work(manager: AddonManager) -> Tuple[int, int]:
+            enabled_count = 0
+            failed_count = 0
+            for pack in disabled_packs:
+                if manager.enable_addon(pack, world):
+                    enabled_count += 1
+                else:
+                    failed_count += 1
+            return enabled_count, failed_count
+
+        def done(result, error) -> None:
+            enabled_count, failed_count = result or (0, len(disabled_packs))
+            self._refresh()
+
+            if failed_count == 0:
+                messagebox.showinfo(
+                    "Enable Complete",
+                    f"Successfully enabled {enabled_count} {pack_type_name} pack(s).",
+                )
             else:
-                failed_count += 1
+                messagebox.showwarning(
+                    "Enable Partially Complete",
+                    f"Enabled {enabled_count} pack(s), but {failed_count} failed to enable.",
+                )
 
-        # Refresh and show result
-        self._refresh()
-
-        if failed_count == 0:
-            messagebox.showinfo(
-                "Enable Complete",
-                f"Successfully enabled {enabled_count} {pack_type_name} pack(s).",
-            )
-        else:
-            messagebox.showwarning(
-                "Enable Partially Complete",
-                f"Enabled {enabled_count} pack(s), but {failed_count} failed to enable.",
-            )
+        self._run_world_op(work, done)
 
     def _delete_all_packs(self, pack_type: PackType) -> None:
         """Delete all custom packs of the specified type."""
@@ -1382,10 +1417,14 @@ class AddonCard(ctk.CTkFrame):
         icon_frame = ctk.CTkFrame(main_container, width=50, height=50, corner_radius=5)
         icon_frame.pack(side="left", padx=(5, 10), pady=5)
         icon_frame.pack_propagate(False)
+        self._icon_frame = icon_frame
+        self._has_pack_icon = False
 
         # Try to load pack icon from cache
+        # Icons are downloaded during the background refresh; never fetch
+        # over SFTP while building the list.
         icon_file = (
-            server_fs.get_local_file_copy(self.addon.icon_path)
+            server_fs.peek_local_file_copy(self.addon.icon_path)
             if self.addon.icon_path
             else None
         )
@@ -1394,6 +1433,7 @@ class AddonCard(ctk.CTkFrame):
             if photo:
                 icon_label = ctk.CTkLabel(icon_frame, image=photo, text="")
                 icon_label.place(relx=0.5, rely=0.5, anchor="center")
+                self._has_pack_icon = True
             else:
                 self._show_default_icon(icon_frame)
         else:
@@ -1621,6 +1661,20 @@ class AddonCard(ctk.CTkFrame):
             + self.addon_manager.get_development_resource_packs()
         )
         return {addon.uuid for addon in all_addons}
+
+    def load_icon_if_ready(self) -> None:
+        """Swap the placeholder for the pack icon once it has been downloaded."""
+        if self._has_pack_icon or not self.addon.icon_path:
+            return
+        icon_file = server_fs.peek_local_file_copy(self.addon.icon_path)
+        photo = get_cached_icon(icon_file) if icon_file else None
+        if not photo:
+            return
+        for child in self._icon_frame.winfo_children():
+            child.destroy()
+        icon_label = ctk.CTkLabel(self._icon_frame, image=photo, text="")
+        icon_label.place(relx=0.5, rely=0.5, anchor="center")
+        self._has_pack_icon = True
 
     def _show_default_icon(self, frame: ctk.CTkFrame) -> None:
         """Show default pack icon."""

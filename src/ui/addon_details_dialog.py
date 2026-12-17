@@ -91,7 +91,7 @@ class AddonDetailsDialog(ctk.CTkToplevel):
         icon_frame.grid_propagate(False)
 
         icon_file = (
-            server_fs.get_local_file_copy(self.addon.icon_path)
+            server_fs.peek_local_file_copy(self.addon.icon_path)
             if self.addon.icon_path
             else None
         )
@@ -356,7 +356,7 @@ class AddonDetailsDialog(ctk.CTkToplevel):
                     # Dependency is installed - show icon and name
                     icon_size = (24, 24)
                     installed_icon = (
-                        server_fs.get_local_file_copy(installed_addon.icon_path)
+                        server_fs.peek_local_file_copy(installed_addon.icon_path)
                         if installed_addon.icon_path
                         else None
                     )
