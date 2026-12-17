@@ -450,6 +450,20 @@ class AddonDetailsDialog(ctk.CTkToplevel):
                 )
                 subpack_label.pack(fill="x", padx=10, pady=1)
 
+            hint_label = ctk.CTkLabel(
+                subpacks_section,
+                text=(
+                    "Enable this pack in a world, then pick its subpack from "
+                    "the dropdown on the addon card."
+                ),
+                anchor="w",
+                justify="left",
+                wraplength=460,
+                font=ctk.CTkFont(size=10),
+                text_color="gray",
+            )
+            hint_label.pack(fill="x", padx=10, pady=(4, 1))
+
             # Add some padding at the end
             ctk.CTkLabel(subpacks_section, text="").pack(pady=2)
 
