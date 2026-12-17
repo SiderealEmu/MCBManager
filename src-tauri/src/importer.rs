@@ -567,7 +567,7 @@ mod tests {
 
         let emit = |_e: ImportEvent| {};
         let ctx = ImportContext { to_development: false, server_version: None, installed: vec![], emit: &emit };
-        let report = import_paths(&mut fs, &[addon.clone()], &ctx);
+        let report = import_paths(&mut fs, std::slice::from_ref(&addon), &ctx);
         assert!(report.errors.is_empty(), "{:?}", report.errors);
         let mut paths: Vec<_> = report.imported.iter().map(|p| p.path.clone()).collect();
         paths.sort();

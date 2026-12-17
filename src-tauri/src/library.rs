@@ -115,7 +115,7 @@ pub fn scan(
         a.beta_api_dependencies =
             a.dependencies.iter().filter(|d| d.minecraft && d.beta).map(|d| d.id.clone()).collect();
     }
-    addons.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    addons.sort_by_key(|a| a.name.to_lowercase());
     Ok(ScanResult { addons, worlds, warnings })
 }
 
@@ -131,7 +131,7 @@ fn read_worlds(fs: &mut dyn ServerFs) -> AppResult<Vec<World>> {
             name: entry.name,
         });
     }
-    worlds.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    worlds.sort_by_key(|a| a.name.to_lowercase());
     Ok(worlds)
 }
 

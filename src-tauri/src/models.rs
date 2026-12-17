@@ -93,7 +93,7 @@ pub fn parse_version(v: &Value) -> Option<Vec<i64>> {
         Value::Array(items) => {
             let parts: Vec<i64> = items
                 .iter()
-                .filter_map(|p| p.as_i64().or_else(|| p.as_str().and_then(|s| leading_int(s))))
+                .filter_map(|p| p.as_i64().or_else(|| p.as_str().and_then(leading_int)))
                 .collect();
             if parts.is_empty() { None } else { Some(parts) }
         }

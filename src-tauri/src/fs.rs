@@ -2,7 +2,7 @@
 //! All paths passed in are server-relative and use `/` separators.
 
 use crate::error::{AppError, AppResult};
-use ssh2::{OpenFlags, OpenType, Session, Sftp};
+use ssh2::{OpenFlags, OpenType, RenameFlags, Session, Sftp};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -367,6 +367,16 @@ impl SftpFs {
     }
 
     fn exec(&mut self, cmd: &str) -> AppResult<i32> {
+        match self.exec_once(cmd) {
+            Err(e) if e.code == "sftp_session" || e.code == "io" => {
+                self.conn = None;
+                self.exec_once(cmd)
+            }
+            r => r,
+        }
+    }
+
+    fn exec_once(&mut self, cmd: &str) -> AppResult<i32> {
         let session = self.conn()?.session.clone();
         let mut ch = session.channel_session()?;
         ch.exec(cmd)?;
@@ -407,7 +417,9 @@ impl SftpFs {
         let size = std::fs::metadata(local)?.len();
         let mut attempt = 0;
         loop {
-            match self.upload_file_once(local, abs, size, label, ev) {
+            // Only resume a partial file this call wrote itself; anything already at
+            // `abs` before the first attempt may be stale and is overwritten.
+            match self.upload_file_once(local, abs, size, attempt > 0, label, ev) {
                 Ok(()) => return Ok(()),
                 Err(e) if attempt < 3 => {
                     attempt += 1;
@@ -421,8 +433,17 @@ impl SftpFs {
     }
 
     /// Upload a file, resuming from whatever part already reached the server.
-    fn upload_file_once(&mut self, local: &Path, abs: &str, size: u64, label: &str, ev: Events) -> AppResult<()> {
-        let remote_size = self.op(|s| s.stat(Path::new(abs))).ok().and_then(|st| st.size).unwrap_or(0);
+    fn upload_file_once(
+        &mut self,
+        local: &Path,
+        abs: &str,
+        size: u64,
+        resume: bool,
+        label: &str,
+        ev: Events,
+    ) -> AppResult<()> {
+        let remote_size =
+            if resume { self.op(|s| s.stat(Path::new(abs))).ok().and_then(|st| st.size).unwrap_or(0) } else { 0 };
         let start = if remote_size <= size { remote_size } else { 0 };
         if start == size && size > 0 {
             ev(TransferEvent::Progress { label: label.into(), current: size, total: size });
@@ -539,7 +560,29 @@ impl ServerFs for SftpFs {
         })
     }
     fn write(&mut self, rel: &str, data: &[u8]) -> AppResult<()> {
-        let abs = self.abs(rel)?;
+        let rel = normalize(rel)?;
+        if let Some((parent, _)) = rel.rsplit_once('/') {
+            self.mkdirs(parent)?;
+        }
+        let abs = self.abs(&rel)?;
+        let tmp = format!("{abs}.mcbtmp");
+        self.op(|s| -> AppResult<()> {
+            let mut f = s.create(Path::new(&tmp))?;
+            f.write_all(data)?;
+            Ok(())
+        })?;
+        // Write-then-rename like the local backend, so a dropped connection never
+        // leaves a half-written world file. SFTP v3 servers refuse to rename over
+        // an existing file, so fall back to unlink + rename, then a direct write.
+        let flags = Some(RenameFlags::OVERWRITE | RenameFlags::ATOMIC | RenameFlags::NATIVE);
+        if self.op(|s| s.rename(Path::new(&tmp), Path::new(&abs), flags)).is_ok() {
+            return Ok(());
+        }
+        let _ = self.op(|s| s.unlink(Path::new(&abs)));
+        if self.op(|s| s.rename(Path::new(&tmp), Path::new(&abs), None)).is_ok() {
+            return Ok(());
+        }
+        let _ = self.op(|s| s.unlink(Path::new(&tmp)));
         self.op(|s| -> AppResult<()> {
             let mut f = s.create(Path::new(&abs))?;
             f.write_all(data)?;
@@ -637,6 +680,67 @@ mod tests {
         assert_eq!(fs.list("worlds").unwrap()[0].name, "w");
         fs.delete_tree("worlds").unwrap();
         assert!(!fs.exists("worlds"));
+        assert!(fs.delete_tree("").is_err());
+    }
+
+    /// Runs against a real SSH server. Set MCB_SFTP_TEST=host:port:user:password:/abs/root
+    /// and run `cargo test -- --ignored sftp_roundtrip`.
+    #[test]
+    #[ignore]
+    fn sftp_roundtrip() {
+        let spec = std::env::var("MCB_SFTP_TEST").expect("MCB_SFTP_TEST not set");
+        let parts: Vec<&str> = spec.splitn(5, ':').collect();
+        let settings = SftpSettings {
+            host: parts[0].into(),
+            port: parts[1].parse().unwrap(),
+            username: parts[2].into(),
+            password: parts[3].into(),
+            key_file: String::new(),
+            remote_path: parts[4].into(),
+            timeout_secs: 10,
+        };
+        test_sftp(&settings).unwrap();
+        let mut fs = SftpFs::new(settings);
+
+        // Writes create parents and replace existing files.
+        fs.write("worlds/w/world_behavior_packs.json", b"[1]").unwrap();
+        fs.write("worlds/w/world_behavior_packs.json", b"[]").unwrap();
+        assert_eq!(fs.read_text("worlds/w/world_behavior_packs.json").unwrap(), "[]");
+        assert!(!fs.exists("worlds/w/world_behavior_packs.json.mcbtmp"));
+
+        // A large pack goes up as one archive and is unzipped remotely.
+        let src = tempfile::tempdir().unwrap();
+        std::fs::write(src.path().join("manifest.json"), b"{}").unwrap();
+        for i in 0..(SFTP_ARCHIVE_THRESHOLD + 5) {
+            let d = src.path().join("textures").join(format!("d{}", i % 3));
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join(format!("f{i}.txt")), vec![b'x'; 70_000 + i]).unwrap();
+        }
+        let logs = std::sync::Mutex::new(Vec::new());
+        let ev = |e: TransferEvent| {
+            if let TransferEvent::Log(l) = e {
+                logs.lock().unwrap().push(l)
+            }
+        };
+        fs.upload_dir(src.path(), "behavior_packs/big", &ev).unwrap();
+        assert!(logs.lock().unwrap().iter().any(|l| l.contains("Remote extraction complete")), "{:?}", logs.lock());
+        assert_eq!(fs.read("behavior_packs/big/textures/d1/f4.txt").unwrap().len(), 70_004);
+        assert!(!fs.exists("behavior_packs/.mcb_big.zip"));
+
+        // A stale partial file from an earlier run must not be "resumed".
+        fs.write("behavior_packs/small/manifest.json", b"OLD").unwrap();
+        let small = tempfile::tempdir().unwrap();
+        std::fs::write(small.path().join("manifest.json"), b"NEW CONTENT").unwrap();
+        fs.upload_dir(small.path(), "behavior_packs/small", &|_| {}).unwrap();
+        assert_eq!(fs.read_text("behavior_packs/small/manifest.json").unwrap(), "NEW CONTENT");
+
+        // Reconnects after the session is dropped.
+        fs.conn = None;
+        assert!(fs.is_dir("behavior_packs/big"));
+
+        fs.delete_tree("behavior_packs").unwrap();
+        fs.delete_tree("worlds").unwrap();
+        assert!(!fs.exists("behavior_packs"));
         assert!(fs.delete_tree("").is_err());
     }
 }
