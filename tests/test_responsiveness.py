@@ -269,3 +269,25 @@ def test_monitor_caches_server_exists(local_server):
     assert monitor.last_known_server_exists is None
     monitor.check_status()
     assert monitor.last_known_server_exists is True
+
+
+def test_subpack_selection_goes_through_the_cache(local_server):
+    pack_dir = local_server / "behavior_packs" / "pack0"
+    manifest = json.loads((pack_dir / "manifest.json").read_text())
+    manifest["subpacks"] = [{"folder_name": "low", "name": "Low"}]
+    (pack_dir / "manifest.json").write_text(json.dumps(manifest))
+
+    manager = AddonManager()
+    manager.refresh()
+    pack = next(p for p in manager.get_behavior_packs() if p.uuid == "uuid-0")
+    assert manager.enable_addon(pack, "Bedrock level")
+    assert manager.set_addon_subpack(pack, "Bedrock level", "low")
+    assert manager.get_addon_subpack(pack, "Bedrock level") == "low"
+
+    world_file = local_server / "worlds" / "Bedrock level" / "world_behavior_packs.json"
+    assert json.loads(world_file.read_text())[0]["subpack"] == "low"
+
+    # Editing a returned entry must not change the cache.
+    entries = manager.get_world_pack_entries("Bedrock level", "world_behavior_packs.json")
+    entries[0]["subpack"] = "tampered"
+    assert manager.get_addon_subpack(pack, "Bedrock level") == "low"

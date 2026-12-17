@@ -476,12 +476,21 @@ class AddonImporter:
         packs = []
         found_pack_paths = set()  # Avoid duplicates
 
-        # Use rglob to find all manifest.json files at any depth
-        for manifest in search_path.rglob("manifest.json"):
+        # Use rglob to find all manifest.json files at any depth. Shallowest
+        # first, so a pack is found before anything nested inside it.
+        manifests = sorted(
+            search_path.rglob("manifest.json"), key=lambda m: len(m.parts)
+        )
+        for manifest in manifests:
             pack_dir = manifest.parent
 
             # Skip if we've already found this pack
             if pack_dir in found_pack_paths:
+                continue
+
+            # Some packs ship a manifest.json inside their subpack folders.
+            # Those belong to the parent pack and must not be installed alone.
+            if cls._is_inside_subpacks_of(pack_dir, found_pack_paths):
                 continue
 
             pack_type = Addon.detect_pack_type_from_manifest(manifest)
@@ -490,6 +499,15 @@ class AddonImporter:
                 found_pack_paths.add(pack_dir)
 
         return packs
+
+    @staticmethod
+    def _is_inside_subpacks_of(pack_dir: Path, found_pack_paths: set) -> bool:
+        """Return True when pack_dir is under <found pack>/subpacks/."""
+        for parent in pack_dir.parents:
+            if parent in found_pack_paths:
+                relative = pack_dir.relative_to(parent)
+                return bool(relative.parts) and relative.parts[0].lower() == "subpacks"
+        return False
 
     @classmethod
     def _install_pack(

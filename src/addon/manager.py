@@ -80,7 +80,7 @@ class AddonManager:
         with self._cache_lock:
             cached = self._world_pack_cache.get(pack_file)
             if cached is not None:
-                return list(cached)
+                return self._copy_entries(cached)
 
         if not server_fs.exists(pack_file):
             packs: list = []
@@ -95,8 +95,13 @@ class AddonManager:
                 return None
 
         with self._cache_lock:
-            self._world_pack_cache[pack_file] = list(packs)
-        return list(packs)
+            self._world_pack_cache[pack_file] = self._copy_entries(packs)
+        return self._copy_entries(packs)
+
+    @staticmethod
+    def _copy_entries(packs: list) -> list:
+        """Copy a pack list so callers can edit entries without touching the cache."""
+        return [dict(p) if isinstance(p, dict) else p for p in packs]
 
     def _write_world_packs(self, pack_file: str, packs: list) -> None:
         """Write a world pack file and keep the cache in step."""
@@ -108,7 +113,12 @@ class AddonManager:
                 self._world_pack_cache.pop(pack_file, None)
             raise
         with self._cache_lock:
-            self._world_pack_cache[pack_file] = list(packs)
+            self._world_pack_cache[pack_file] = self._copy_entries(packs)
+
+    def get_world_pack_entries(self, world_name: str, filename: str) -> list:
+        """Return a copy of a world's pack list (cached after the first read)."""
+        pack_file = server_fs.join("worlds", world_name, filename)
+        return self._read_world_packs(pack_file) or []
 
     def get_world_pack_positions(self, world_name: str, filename: str) -> Dict[str, int]:
         """Return pack_id -> load-order index for a world's pack file."""
@@ -464,6 +474,81 @@ class AddonManager:
             return False
 
         packs[current_index], packs[new_index] = packs[new_index], packs[current_index]
+
+        try:
+            self._write_world_packs(pack_file, packs)
+            return True
+        except Exception:
+            return False
+
+    @staticmethod
+    def _world_pack_filename(addon: Addon) -> str:
+        """Return the world pack JSON filename for an addon's pack type."""
+        return (
+            "world_behavior_packs.json"
+            if addon.pack_type == PackType.BEHAVIOR
+            else "world_resource_packs.json"
+        )
+
+    def get_addon_subpack(self, addon: Addon, world_name: str) -> Optional[str]:
+        """Get the subpack folder selected for an addon in a world.
+
+        Returns None when the addon is not enabled in the world or has no
+        subpack selected (Minecraft then loads the pack without a subpack).
+        """
+        packs = self.get_world_pack_entries(
+            world_name, self._world_pack_filename(addon)
+        )
+        for pack in packs:
+            if isinstance(pack, dict) and pack.get("pack_id") == addon.uuid:
+                subpack = pack.get("subpack")
+                return str(subpack) if subpack else None
+        return None
+
+    def set_addon_subpack(
+        self, addon: Addon, world_name: str, subpack: Optional[str]
+    ) -> bool:
+        """Select a subpack for an addon that is enabled in a world.
+
+        Args:
+            addon: The enabled addon.
+            world_name: The world to modify.
+            subpack: Subpack folder name from the manifest, or None to clear
+                the selection.
+
+        Returns:
+            True if the world file now has the requested selection.
+        """
+        if subpack:
+            valid_folders = {folder for folder, _ in addon.get_subpack_options()}
+            if subpack not in valid_folders:
+                return False
+
+        pack_file = server_fs.join(
+            "worlds", world_name, self._world_pack_filename(addon)
+        )
+        packs = self._read_world_packs(pack_file)
+        if not packs:
+            return False
+
+        found = False
+        changed = False
+        for pack in packs:
+            if not isinstance(pack, dict) or pack.get("pack_id") != addon.uuid:
+                continue
+            found = True
+            if subpack:
+                if pack.get("subpack") != subpack:
+                    pack["subpack"] = subpack
+                    changed = True
+            elif "subpack" in pack:
+                del pack["subpack"]
+                changed = True
+
+        if not found:
+            return False
+        if not changed:
+            return True
 
         try:
             self._write_world_packs(pack_file, packs)

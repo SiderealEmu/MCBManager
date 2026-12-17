@@ -83,6 +83,9 @@ class AddonPanel(ctk.CTkFrame):
         threading.Thread(
             target=self._world_op_worker, name="mcb-world-op", daemon=True
         ).start()
+        # pack_id -> selected subpack folder for the selected world
+        self._behavior_subpacks: Dict[str, str] = {}
+        self._resource_subpacks: Dict[str, str] = {}
 
         self._create_widgets()
 
@@ -611,25 +614,51 @@ class AddonPanel(ctk.CTkFrame):
         self,
     ) -> Tuple[Dict[str, int], Dict[str, int]]:
         """Get enabled pack position maps for the selected world."""
+        self._behavior_subpacks = {}
+        self._resource_subpacks = {}
         if not self.selected_world:
             return {}, {}
 
         behavior_positions = self._read_world_pack_positions(
-            self.selected_world, "world_behavior_packs.json"
+            self.selected_world,
+            "world_behavior_packs.json",
+            subpacks_out=self._behavior_subpacks,
         )
         resource_positions = self._read_world_pack_positions(
-            self.selected_world, "world_resource_packs.json"
+            self.selected_world,
+            "world_resource_packs.json",
+            subpacks_out=self._resource_subpacks,
         )
         return behavior_positions, resource_positions
 
     def _read_world_pack_positions(
-        self, world_name: str, filename: str
+        self,
+        world_name: str,
+        filename: str,
+        subpacks_out: Optional[Dict[str, str]] = None,
     ) -> Dict[str, int]:
-        """Return pack_id -> load-order index (cached by the addon manager)."""
+        """Return pack_id -> load-order index for a world's pack file.
+
+        Reads the addon manager's cache, so it doesn't wait on SFTP. When
+        subpacks_out is given, it is filled with pack_id -> selected subpack
+        folder for entries that select one.
+        """
         try:
-            return self.addon_manager.get_world_pack_positions(world_name, filename)
+            packs = self.addon_manager.get_world_pack_entries(world_name, filename)
         except Exception:
             return {}
+
+        positions: Dict[str, int] = {}
+        for idx, pack in enumerate(packs):
+            if not isinstance(pack, dict):
+                continue
+            pack_id = pack.get("pack_id")
+            if pack_id:
+                positions[pack_id] = idx
+                subpack = pack.get("subpack")
+                if subpacks_out is not None and subpack:
+                    subpacks_out[pack_id] = str(subpack)
+        return positions
 
     def _on_search_change(self, event=None) -> None:
         """Handle search entry change with debouncing."""
@@ -835,6 +864,14 @@ class AddonPanel(ctk.CTkFrame):
                         on_move_down=None if server_wide else self._on_move_down,
                         position=None if server_wide else position,
                         total_enabled=global_enabled_count,
+                        subpack=(
+                            None
+                            if server_wide
+                            else self._get_world_subpacks(pack_type).get(pack.uuid)
+                        ),
+                        on_subpack_change=(
+                            None if server_wide else self._on_subpack_change
+                        ),
                         installed_uuids=self._installed_uuids,
                         deletion_state=self._get_delete_state(pack.uuid),
                         is_enabled=True,
@@ -1007,6 +1044,46 @@ class AddonPanel(ctk.CTkFrame):
                 messagebox.showerror("Error", f"Failed to {action} addon.")
 
         self._run_world_op(work, done)
+
+    def _get_world_subpacks(self, pack_type: PackType) -> Dict[str, str]:
+        """Return pack_id -> selected subpack folder for the selected world."""
+        if pack_type == PackType.BEHAVIOR:
+            return self._behavior_subpacks
+        return self._resource_subpacks
+
+    def _on_subpack_change(self, addon: Addon, subpack: Optional[str]) -> None:
+        """Handle a subpack selection change for an enabled addon."""
+        delete_state = self._get_delete_state(addon.uuid)
+        if delete_state:
+            messagebox.showwarning(
+                "Deletion Pending",
+                f"'{addon.name}' is currently {delete_state} and cannot be modified.",
+            )
+            self.refresh()
+            return
+
+        if self._is_server_running():
+            self._show_server_running_warning()
+            self.refresh()  # Reset the selector
+            return
+
+        if not self.selected_world:
+            messagebox.showwarning("Warning", "Please select a world first.")
+            self.refresh()
+            return
+
+        world = self.selected_world
+
+        def done(success, error) -> None:
+            self.refresh()
+            if not success:
+                messagebox.showerror(
+                    "Error", f"Failed to change the subpack for '{addon.name}'."
+                )
+
+        self._run_world_op(
+            lambda manager: manager.set_addon_subpack(addon, world, subpack), done
+        )
 
     def _on_addon_delete(self, addon: Addon) -> None:
         """Handle addon deletion."""
@@ -1348,6 +1425,8 @@ class AddonCard(ctk.CTkFrame):
         is_enabled: bool = False,
         is_server_wide: bool = False,
         has_location_conflict: bool = False,
+        subpack: Optional[str] = None,
+        on_subpack_change: Optional[Callable] = None,
     ):
         super().__init__(parent)
 
@@ -1366,6 +1445,10 @@ class AddonCard(ctk.CTkFrame):
         self.is_enabled = is_enabled
         self.is_server_wide = is_server_wide
         self.has_location_conflict = has_location_conflict
+        self.subpack = subpack
+        self.on_subpack_change = on_subpack_change
+        self._subpack_choices: Dict[str, Optional[str]] = {}
+        self.subpack_menu: Optional[ctk.CTkOptionMenu] = None
         self._has_issues = False
         self._has_missing_deps = False
         self._has_location_conflict = False
@@ -1576,6 +1659,15 @@ class AddonCard(ctk.CTkFrame):
             )
             self.down_btn.pack(side="left", padx=2)
 
+        # Subpack selector (only for packs enabled in the selected world)
+        if (
+            self.on_subpack_change
+            and self.is_enabled
+            and not self.is_server_wide
+            and self.addon.has_subpacks
+        ):
+            self._create_subpack_menu(controls_frame, is_delete_queued)
+
         # Disable switch for addons with missing dependencies
         switch_state = (
             "disabled"
@@ -1651,6 +1743,49 @@ class AddonCard(ctk.CTkFrame):
             state="disabled" if is_delete_queued else "normal",
         )
         self.delete_btn.pack(side="left")
+
+    SUBPACK_NONE_LABEL = "No subpack"
+
+    def _create_subpack_menu(self, parent: ctk.CTkFrame, is_delete_queued: bool) -> None:
+        """Create the dropdown used to pick this world's subpack."""
+        choices: Dict[str, Optional[str]] = {self.SUBPACK_NONE_LABEL: None}
+        for folder, name in self.addon.get_subpack_options():
+            label = name
+            if label in choices:
+                label = f"{name} ({folder})"
+            choices[label] = folder
+
+        current_label = self.SUBPACK_NONE_LABEL
+        if self.subpack:
+            for label, folder in choices.items():
+                if folder == self.subpack:
+                    current_label = label
+                    break
+            else:
+                # World selects a subpack the manifest no longer declares.
+                current_label = f"{self.subpack} (missing)"
+                choices[current_label] = self.subpack
+
+        self._subpack_choices = choices
+        self.subpack_menu = ctk.CTkOptionMenu(
+            parent,
+            values=list(choices.keys()),
+            width=150,
+            height=28,
+            dynamic_resizing=False,
+            command=self._on_subpack_select,
+            state="disabled" if is_delete_queued else "normal",
+        )
+        self.subpack_menu.set(current_label)
+        self.subpack_menu.pack(side="left", padx=(0, 10))
+
+    def _on_subpack_select(self, label: str) -> None:
+        """Handle a subpack choice from the dropdown."""
+        folder = self._subpack_choices.get(label)
+        if folder == self.subpack:
+            return
+        if self.on_subpack_change:
+            self.on_subpack_change(self.addon, folder)
 
     def _get_installed_uuids(self) -> set:
         """Get set of all installed addon UUIDs."""
