@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import ClassVar, List, Optional, Set
+from typing import ClassVar, List, Optional, Set, Tuple
 
 
 def strip_json_comments(text: str) -> str:
@@ -254,6 +254,8 @@ class Addon:
             license_str = header.get("license", "") or metadata.get("license", "")
             dependencies = manifest.get("dependencies", [])
             subpacks = manifest.get("subpacks", [])
+            if not isinstance(subpacks, list):
+                subpacks = []
             capabilities = manifest.get("capabilities", [])
 
             format_version = manifest.get("format_version", "")
@@ -444,9 +446,49 @@ class Addon:
         """
         return len(self.get_missing_dependencies(installed_uuids)) > 0
 
-    def to_pack_entry(self) -> dict:
-        """Convert to world pack JSON entry format."""
-        return {"pack_id": self.uuid, "version": self.version}
+    def get_subpack_options(self) -> List[Tuple[str, str]]:
+        """Return the selectable subpacks as (folder_name, display_name) pairs.
+
+        Entries without a folder_name are skipped, since the world pack JSON
+        selects a subpack by its folder name.
+        """
+        options: List[Tuple[str, str]] = []
+        seen: Set[str] = set()
+        for subpack in self.subpacks or []:
+            if not isinstance(subpack, dict):
+                continue
+            folder = str(subpack.get("folder_name", "") or "").strip()
+            if not folder or folder in seen:
+                continue
+            seen.add(folder)
+            name = str(subpack.get("name", "") or "").strip() or folder
+            options.append((folder, name))
+        return options
+
+    @property
+    def has_subpacks(self) -> bool:
+        """Return True when the manifest declares at least one selectable subpack."""
+        return len(self.get_subpack_options()) > 0
+
+    def get_subpack_display_name(self, folder_name: Optional[str]) -> Optional[str]:
+        """Return the display name for a subpack folder, or None if unknown."""
+        if not folder_name:
+            return None
+        for folder, name in self.get_subpack_options():
+            if folder == folder_name:
+                return name
+        return None
+
+    def to_pack_entry(self, subpack: Optional[str] = None) -> dict:
+        """Convert to world pack JSON entry format.
+
+        Args:
+            subpack: Optional subpack folder name to select for this world.
+        """
+        entry = {"pack_id": self.uuid, "version": self.version}
+        if subpack:
+            entry["subpack"] = subpack
+        return entry
 
     def __eq__(self, other):
         if not isinstance(other, Addon):

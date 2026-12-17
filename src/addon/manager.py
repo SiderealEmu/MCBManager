@@ -429,6 +429,99 @@ class AddonManager:
         except Exception:
             return False
 
+    @staticmethod
+    def _world_pack_filename(addon: Addon) -> str:
+        """Return the world pack JSON filename for an addon's pack type."""
+        return (
+            "world_behavior_packs.json"
+            if addon.pack_type == PackType.BEHAVIOR
+            else "world_resource_packs.json"
+        )
+
+    def get_addon_subpack(self, addon: Addon, world_name: str) -> Optional[str]:
+        """Get the subpack folder selected for an addon in a world.
+
+        Returns None when the addon is not enabled in the world or has no
+        subpack selected (Minecraft then loads the pack without a subpack).
+        """
+        pack_file = server_fs.join(
+            "worlds", world_name, self._world_pack_filename(addon)
+        )
+        if not server_fs.exists(pack_file):
+            return None
+
+        try:
+            packs = server_fs.read_json(pack_file)
+        except Exception:
+            return None
+
+        if not isinstance(packs, list):
+            return None
+
+        for pack in packs:
+            if isinstance(pack, dict) and pack.get("pack_id") == addon.uuid:
+                subpack = pack.get("subpack")
+                return str(subpack) if subpack else None
+        return None
+
+    def set_addon_subpack(
+        self, addon: Addon, world_name: str, subpack: Optional[str]
+    ) -> bool:
+        """Select a subpack for an addon that is enabled in a world.
+
+        Args:
+            addon: The enabled addon.
+            world_name: The world to modify.
+            subpack: Subpack folder name from the manifest, or None to clear
+                the selection.
+
+        Returns:
+            True if the world file now has the requested selection.
+        """
+        if subpack:
+            valid_folders = {folder for folder, _ in addon.get_subpack_options()}
+            if subpack not in valid_folders:
+                return False
+
+        pack_file = server_fs.join(
+            "worlds", world_name, self._world_pack_filename(addon)
+        )
+        if not server_fs.exists(pack_file):
+            return False
+
+        try:
+            packs = server_fs.read_json(pack_file)
+        except Exception:
+            return False
+
+        if not isinstance(packs, list):
+            return False
+
+        found = False
+        changed = False
+        for pack in packs:
+            if not isinstance(pack, dict) or pack.get("pack_id") != addon.uuid:
+                continue
+            found = True
+            if subpack:
+                if pack.get("subpack") != subpack:
+                    pack["subpack"] = subpack
+                    changed = True
+            elif "subpack" in pack:
+                del pack["subpack"]
+                changed = True
+
+        if not found:
+            return False
+        if not changed:
+            return True
+
+        try:
+            server_fs.write_json(pack_file, packs)
+            return True
+        except Exception:
+            return False
+
     def delete_addon(self, addon: Addon) -> bool:
         """Delete an addon from the server."""
         success = server_fs.delete_tree(addon.path)
