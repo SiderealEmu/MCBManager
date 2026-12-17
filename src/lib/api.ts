@@ -30,6 +30,8 @@ export const api = {
   saveConnection: (input: ConnectionInput) => call<Settings>('save_connection', { input }),
   refresh: () => call<Snapshot>('refresh_library'),
   setEnabled: (world: string, id: string, enabled: boolean) => call<Snapshot>('set_addon_enabled', { world, id, enabled }),
+  setSubpack: (world: string, id: string, subpack: string | null) =>
+    call<Snapshot>('set_addon_subpack', { world, id, subpack }),
   bulkSetEnabled: (world: string, ids: string[], enabled: boolean) =>
     call<{ snapshot: Snapshot; changed: number; skipped: string[] }>('bulk_set_enabled', { world, ids, enabled }),
   reorder: (world: string, packType: PackType, order: string[]) => call<Snapshot>('reorder_addons', { world, packType, order }),

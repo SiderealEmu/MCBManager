@@ -39,8 +39,8 @@ addons.find((a) => !a.development && a.uuid === uuid(2))!.duplicateOf = ts.path
 addons.sort((a, b) => a.name.replace(/§./g, '').localeCompare(b.name.replace(/§./g, '')))
 
 const worlds = [
-  { name: 'Bedrock level', behavior: [uuid(1), uuid(3), uuid(6)], resource: [uuid(101), uuid(102)] },
-  { name: 'Creative Test', behavior: [], resource: [uuid(103)] }
+  { name: 'Bedrock level', behavior: [uuid(1), uuid(3), uuid(6)], resource: [uuid(101), uuid(102)], subpacks: { [uuid(102)]: 'high' } as Record<string, string> },
+  { name: 'Creative Test', behavior: [], resource: [uuid(103)], subpacks: {} as Record<string, string> }
 ]
 
 const welcome = new URLSearchParams(location.search).has('welcome')
@@ -93,6 +93,13 @@ export function install() {
           if (!a.enabled) w[ad.packType] = w[ad.packType].filter((u) => u !== ad.uuid)
         }
         return { snapshot: snap(), changed: a.ids.length, skipped: [] }
+      }
+      case 'set_addon_subpack': {
+        const ad = addons.find((x) => x.id === a.id)!
+        const w = worlds.find((x) => x.name === a.world)!
+        if (a.subpack) w.subpacks[ad.uuid] = a.subpack
+        else delete w.subpacks[ad.uuid]
+        return snap()
       }
       case 'reorder_addons': {
         const w = worlds.find((x) => x.name === a.world)!

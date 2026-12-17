@@ -57,7 +57,7 @@ export function DetailsDrawer() {
   const world = useStore((s) => s.world)
   const locked = useStore((s) => s.status.state === 'running')
   const pending = useStore((s) => (detailsId ? !!s.pending[detailsId] : false))
-  const { openDetails, setEnabled, setDefault, setView } = useStore.getState()
+  const { openDetails, setEnabled, setDefault, setView, setSubpack } = useStore.getState()
   const addon = snapshot?.addons.find((a) => a.id === detailsId) ?? null
 
   useEffect(() => {
@@ -68,6 +68,8 @@ export function DetailsDrawer() {
 
   const order = addon ? snapshot?.worlds.find((w) => w.name === world)?.[addon.packType] ?? [] : []
   const position = addon ? order.indexOf(addon.uuid) : -1
+  const currentWorld = snapshot?.worlds.find((w) => w.name === world)
+  const selectedSubpack = addon ? currentWorld?.subpacks?.[addon.uuid] ?? null : null
   const byUuid = new Map(snapshot?.addons.map((a) => [a.uuid, a]) ?? [])
 
   return (
@@ -225,14 +227,42 @@ export function DetailsDrawer() {
               )}
 
               {addon.subpacks.length > 0 && (
-                <Block title="Subpacks">
-                  <div className="flex flex-wrap gap-1.5">
-                    {addon.subpacks.map((s) => (
-                      <Badge key={s.folderName} tone="neutral">
-                        {s.name || s.folderName}{s.memoryTier != null ? ` · tier ${s.memoryTier}` : ''}
-                      </Badge>
-                    ))}
-                  </div>
+                <Block title={world ? `Subpack in ${world}` : 'Subpacks'}>
+                  {position < 0 ? (
+                    <>
+                      <p className="text-xs text-muted mb-2">Enable this pack in the selected world to choose a subpack.</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {addon.subpacks.map((s) => (
+                          <Badge key={s.folderName} tone="neutral">
+                            {s.name || s.folderName}{s.memoryTier != null ? ` · tier ${s.memoryTier}` : ''}
+                          </Badge>
+                        ))}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="flex flex-col gap-1" role="radiogroup" aria-label="Subpack">
+                      {[{ folderName: '', name: 'None (pack default)', memoryTier: null }, ...addon.subpacks].map((s) => {
+                        const active = (selectedSubpack ?? '') === s.folderName
+                        return (
+                          <button
+                            key={s.folderName || '__none'}
+                            role="radio"
+                            aria-checked={active}
+                            disabled={locked}
+                            onClick={() => !active && setSubpack(addon, s.folderName || null)}
+                            className={
+                              'flex items-center gap-3 px-3 py-2 rounded-lg text-left text-[13px] border transition-colors disabled:opacity-50 ' +
+                              (active ? 'border-accent bg-surface-3' : 'border-line hover:bg-surface-2')
+                            }
+                          >
+                            <span className={'size-3.5 rounded-full border-2 ' + (active ? 'border-accent bg-accent' : 'border-faint')} />
+                            <span className="flex-1 min-w-0 truncate">{s.name || s.folderName}</span>
+                            {s.memoryTier != null && <span className="text-xs text-muted">tier {s.memoryTier}</span>}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
                 </Block>
               )}
 

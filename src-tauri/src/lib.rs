@@ -547,6 +547,18 @@ async fn set_addon_enabled(app: AppHandle, world: String, id: String, enabled: b
     .await
 }
 
+#[tauri::command]
+async fn set_addon_subpack(app: AppHandle, world: String, id: String, subpack: Option<String>) -> AppResult<Snapshot> {
+    blocking(app, move |st, _| {
+        ensure_stopped(st)?;
+        let addon = find_addon(st, &id)?;
+        st.with_fs(|fs| library::set_subpack(fs, &world, &addon, subpack.as_deref()))?;
+        refresh_worlds(st)?;
+        Ok(snapshot(st))
+    })
+    .await
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BulkResult {
@@ -850,6 +862,7 @@ pub fn run() {
             save_connection,
             refresh_library,
             set_addon_enabled,
+            set_addon_subpack,
             bulk_set_enabled,
             reorder_addons,
             delete_addons,

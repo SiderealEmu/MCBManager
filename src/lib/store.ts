@@ -62,6 +62,7 @@ interface Actions {
   fail: (e: unknown, title?: string) => void
   setEnabled: (addon: Addon, enabled: boolean) => Promise<void>
   reorder: (packType: PackType, order: string[]) => Promise<void>
+  setSubpack: (addon: Addon, subpack: string | null) => Promise<void>
   bulkEnable: (ids: string[], enabled: boolean) => Promise<void>
   deleteAddons: (addons: Addon[]) => Promise<void>
   setUpdate: (u: UpdateInfo | null) => void
@@ -206,6 +207,28 @@ export const useStore = create<State & Actions>((set, get) => ({
       const p = { ...get().pending }
       delete p[addon.id]
       set({ pending: p })
+    }
+  },
+
+  setSubpack: async (addon, subpack) => {
+    const { world, snapshot } = get()
+    if (!world || !snapshot) return
+    const optimistic: Snapshot = {
+      ...snapshot,
+      worlds: snapshot.worlds.map((w) => {
+        if (w.name !== world) return w
+        const subpacks = { ...w.subpacks }
+        if (subpack) subpacks[addon.uuid] = subpack
+        else delete subpacks[addon.uuid]
+        return { ...w, subpacks }
+      })
+    }
+    set({ snapshot: optimistic })
+    try {
+      get().setSnapshot(await api.setSubpack(world, addon.id, subpack))
+    } catch (e) {
+      set({ snapshot })
+      get().fail(e, "Couldn't change the subpack")
     }
   },
 

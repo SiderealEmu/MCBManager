@@ -44,6 +44,8 @@ export interface World {
   name: string
   behavior: string[]
   resource: string[]
+  /** Selected subpack folder per pack UUID. */
+  subpacks: Record<string, string>
 }
 
 export interface Snapshot {

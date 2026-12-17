@@ -21,6 +21,8 @@ pub struct World {
     /// Enabled behavior pack UUIDs in load order (first = highest priority).
     pub behavior: Vec<String>,
     pub resource: Vec<String>,
+    /// Selected subpack folder per pack UUID; packs without a selection are absent.
+    pub subpacks: HashMap<String, String>,
 }
 
 pub struct ScanResult {
@@ -125,11 +127,18 @@ fn read_worlds(fs: &mut dyn ServerFs) -> AppResult<Vec<World>> {
         return Ok(worlds);
     }
     for entry in fs.list("worlds")?.into_iter().filter(|e| e.is_dir) {
-        worlds.push(World {
-            behavior: pack_ids(&read_list(fs, &entry.name, PackType::Behavior)),
-            resource: pack_ids(&read_list(fs, &entry.name, PackType::Resource)),
-            name: entry.name,
-        });
+        let behavior = read_list(fs, &entry.name, PackType::Behavior);
+        let resource = read_list(fs, &entry.name, PackType::Resource);
+        let subpacks = behavior
+            .iter()
+            .chain(resource.iter())
+            .filter_map(|v| {
+                let id = entry_id(v)?;
+                let sub = v.get("subpack").and_then(|s| s.as_str()).filter(|s| !s.is_empty())?;
+                Some((id.to_string(), sub.to_string()))
+            })
+            .collect();
+        worlds.push(World { behavior: pack_ids(&behavior), resource: pack_ids(&resource), subpacks, name: entry.name });
     }
     worlds.sort_by_key(|a| a.name.to_lowercase());
     Ok(worlds)
@@ -194,6 +203,43 @@ pub fn set_enabled(fs: &mut dyn ServerFs, world: &str, addon: &Addon, enabled: b
         list.retain(|v| entry_id(v) != Some(&addon.uuid));
     }
     write_list(fs, world, addon.pack_type, list)
+}
+
+/// Select a subpack (by manifest folder name) for a pack enabled in a world, or
+/// clear the selection with None so Minecraft loads the pack without one.
+pub fn set_subpack(fs: &mut dyn ServerFs, world: &str, addon: &Addon, subpack: Option<&str>) -> AppResult<()> {
+    ensure_world(fs, world)?;
+    let subpack = subpack.filter(|s| !s.is_empty());
+    if let Some(s) = subpack {
+        if !addon.subpacks.iter().any(|o| o.folder_name == s) {
+            return Err(AppError::new("invalid", format!("\"{}\" has no subpack named \"{s}\".", addon.name)));
+        }
+    }
+    let mut list = read_list(fs, world, addon.pack_type);
+    let mut found = false;
+    let mut changed = false;
+    for v in list.iter_mut().filter(|v| entry_id(v) == Some(addon.uuid.as_str())) {
+        found = true;
+        let Some(obj) = v.as_object_mut() else { continue };
+        match subpack {
+            Some(s) if obj.get("subpack").and_then(|x| x.as_str()) != Some(s) => {
+                obj.insert("subpack".into(), Value::String(s.into()));
+                changed = true;
+            }
+            None if obj.remove("subpack").is_some() => changed = true,
+            _ => {}
+        }
+    }
+    if !found {
+        return Err(AppError::new(
+            "not_enabled",
+            format!("Enable \"{}\" in {world} before choosing a subpack.", addon.name),
+        ));
+    }
+    if changed {
+        write_list(fs, world, addon.pack_type, list)?;
+    }
+    Ok(())
 }
 
 /// Rewrite a world's load order. UUIDs not mentioned keep their relative order at the end.
@@ -280,6 +326,32 @@ mod tests {
         set_enabled(&mut fs, "Bedrock level", &b, false).unwrap();
         let w = &scan(&mut fs, &HashSet::new(), None).unwrap().worlds[0];
         assert_eq!(w.behavior, vec!["ua"]);
+    }
+
+    #[test]
+    fn subpack_selection_per_world() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut fs = LocalFs::new(tmp.path());
+        fs.mkdirs("worlds/W").unwrap();
+        let m = json!({"header": {"name": "Tex", "uuid": "ut", "version": [1,0,0]},
+                       "modules": [{"type": "resources", "uuid": "m", "version": [1,0,0]}],
+                       "subpacks": [{"folder_name": "low", "name": "Low", "memory_tier": 1},
+                                    {"folder_name": "high", "name": "High", "memory_tier": 2}]});
+        fs.write_json("resource_packs/Tex/manifest.json", &m).unwrap();
+        let r = scan(&mut fs, &HashSet::new(), None).unwrap();
+        let t = r.addons[0].clone();
+        assert_eq!(t.subpacks.len(), 2);
+
+        assert_eq!(set_subpack(&mut fs, "W", &t, Some("high")).unwrap_err().code, "not_enabled");
+        set_enabled(&mut fs, "W", &t, true).unwrap();
+        assert_eq!(set_subpack(&mut fs, "W", &t, Some("ultra")).unwrap_err().code, "invalid");
+        set_subpack(&mut fs, "W", &t, Some("high")).unwrap();
+        let w = &scan(&mut fs, &HashSet::new(), None).unwrap().worlds[0];
+        assert_eq!(w.subpacks.get("ut").map(String::as_str), Some("high"));
+        assert_eq!(read_list(&mut fs, "W", PackType::Resource)[0]["subpack"], "high");
+
+        set_subpack(&mut fs, "W", &t, None).unwrap();
+        assert!(read_list(&mut fs, "W", PackType::Resource)[0].get("subpack").is_none());
     }
 
     #[test]
