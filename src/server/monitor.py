@@ -3,12 +3,17 @@
 import platform
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Optional
 
 from ..config import config
 from .filesystem import server_fs
-from .status import ServerStatusQuery
+from .status import BedrockServerStatus, ServerStatusQuery
+
+# In SFTP mode, a positive "server files exist" answer is reused for this long
+# so the poll doesn't stat the remote folder every few seconds.
+SERVER_EXISTS_CACHE_SECONDS = 60.0
 
 
 def _get_subprocess_startupinfo():
@@ -29,34 +34,74 @@ class ServerMonitor:
     def __init__(self):
         self._is_running = False
         self._process_name: Optional[str] = None
+        self._server_exists: Optional[bool] = None
+        self._server_exists_checked_at = 0.0
+        self._server_exists_signature: Optional[tuple] = None
+        self._last_query_status: Optional[BedrockServerStatus] = None
 
     def check_status(self) -> bool:
-        """Check if the Bedrock server is running."""
-        self._is_running = False
-        self._process_name = None
+        """Check if the Bedrock server is running.
+
+        This can block on the network or on a subprocess, so call it from a
+        background thread. The UI should read is_running and
+        last_known_server_exists instead.
+        """
+        self._refresh_server_exists()
+
+        is_running = False
 
         # In SFTP mode, infer running status from Bedrock status query.
         if config.connection_type == "sftp":
             try:
                 status = ServerStatusQuery().query()
-                self._is_running = status.online
+                self._last_query_status = status
+                is_running = status.online
             except Exception:
-                self._is_running = False
+                is_running = False
+            self._is_running = is_running
+            self._process_name = None
             return self._is_running
 
+        self._last_query_status = None
+        self._process_name = None
         system = platform.system()
 
         try:
             if system == "Windows":
-                self._is_running = self._check_windows()
-            elif system == "Darwin":  # macOS
-                self._is_running = self._check_unix()
-            else:  # Linux and others
-                self._is_running = self._check_unix()
+                is_running = self._check_windows()
+            else:  # macOS, Linux and others
+                is_running = self._check_unix()
         except Exception:
-            self._is_running = False
+            is_running = False
 
+        self._is_running = is_running
         return self._is_running
+
+    def _refresh_server_exists(self) -> None:
+        """Update the cached server_exists() answer (may block on SFTP)."""
+        signature = (
+            config.connection_type,
+            config.server_path,
+            config.sftp_host,
+            config.sftp_remote_path,
+        )
+        now = time.monotonic()
+        if (
+            config.connection_type == "sftp"
+            and self._server_exists
+            and signature == self._server_exists_signature
+            and now - self._server_exists_checked_at < SERVER_EXISTS_CACHE_SECONDS
+        ):
+            return
+
+        try:
+            exists = self.server_exists()
+        except Exception:
+            exists = False
+
+        self._server_exists = exists
+        self._server_exists_checked_at = now
+        self._server_exists_signature = signature
 
     def _check_windows(self) -> bool:
         """Check for running server on Windows."""
@@ -109,6 +154,16 @@ class ServerMonitor:
     def is_running(self) -> bool:
         """Get the last known running status."""
         return self._is_running
+
+    @property
+    def last_known_server_exists(self) -> Optional[bool]:
+        """Result of the last server_exists() check, or None before the first poll."""
+        return self._server_exists
+
+    @property
+    def last_query_status(self) -> Optional[BedrockServerStatus]:
+        """Bedrock status from the last SFTP-mode poll, if any."""
+        return self._last_query_status
 
     @property
     def process_name(self) -> Optional[str]:

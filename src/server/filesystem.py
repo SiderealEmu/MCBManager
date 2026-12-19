@@ -35,6 +35,11 @@ class ServerFilesystem:
     SFTP_UPLOAD_MAX_RETRIES = 8
     SFTP_UPLOAD_RETRY_DELAY_SECONDS = 1.5
     SFTP_UPLOAD_CHANNEL_TIMEOUT_SECONDS = 15.0
+    # A stalled SFTP request fails after this long instead of hanging forever
+    # while holding the connection lock.
+    SFTP_CHANNEL_TIMEOUT_SECONDS = 30.0
+    # How long a connection is trusted before it is probed again with a stat.
+    SFTP_HEALTH_CHECK_INTERVAL_SECONDS = 15.0
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -44,6 +49,7 @@ class ServerFilesystem:
         self._cache_dir = Path(tempfile.gettempdir()) / "mcbmanager_cache"
         self._cache_dir.mkdir(parents=True, exist_ok=True)
         self._file_cache: Dict[str, Tuple[int, int, Path]] = {}
+        self._last_health_check = 0.0
 
     @staticmethod
     def join(*parts: str) -> str:
@@ -162,10 +168,9 @@ class ServerFilesystem:
         """List entries in a directory."""
         relative = self._normalize_relative_path(relative_path)
 
-        if not self.exists(relative) or not self.is_dir(relative):
-            return []
-
         if not self.is_sftp_mode():
+            if not self.is_dir(relative):
+                return []
             entries = []
             for item in self._local_path(relative).iterdir():
                 entries.append(
@@ -180,7 +185,12 @@ class ServerFilesystem:
         with self._lock:
             sftp = self._ensure_sftp_connected_locked()
             entries = []
-            for attr in sftp.listdir_attr(self._remote_path(relative)):
+            # One round trip: a missing path or a file just fails to list.
+            try:
+                attrs = sftp.listdir_attr(self._remote_path(relative))
+            except (IOError, OSError):
+                return []
+            for attr in attrs:
                 entries.append(
                     ServerDirEntry(
                         path=self.join(relative, attr.filename),
@@ -734,6 +744,8 @@ class ServerFilesystem:
             "port": int(config.sftp_port or 22),
             "username": config.sftp_username,
             "timeout": config.sftp_timeout,
+            "banner_timeout": config.sftp_timeout,
+            "auth_timeout": config.sftp_timeout,
             "look_for_keys": True,
             "allow_agent": True,
         }
@@ -800,16 +812,17 @@ class ServerFilesystem:
         if not relative:
             return None
 
-        if not self.exists(relative):
-            return None
-
         if not self.is_sftp_mode():
-            return self._local_path(relative)
+            local_path = self._local_path(relative)
+            return local_path if local_path.exists() else None
 
         with self._lock:
             sftp = self._ensure_sftp_connected_locked()
             remote_path = self._remote_path(relative)
-            details = sftp.stat(remote_path)
+            try:
+                details = sftp.stat(remote_path)
+            except (IOError, OSError):
+                return None
             if stat.S_ISDIR(details.st_mode):
                 return None
 
@@ -835,6 +848,26 @@ class ServerFilesystem:
             sftp.get(remote_path, str(cache_file))
             self._file_cache[cache_key] = (size, mtime, cache_file)
             return cache_file
+
+    def peek_local_file_copy(self, relative_path: str) -> Optional[Path]:
+        """Return a local copy of a server file only if one is ready now.
+
+        Unlike get_local_file_copy(), this never waits on SFTP: in SFTP mode it
+        returns a previously downloaded copy or None. Use it on the UI thread.
+        """
+        relative = self._normalize_relative_path(relative_path)
+        if not relative:
+            return None
+
+        if not self.is_sftp_mode():
+            local_path = self._local_path(relative)
+            return local_path if local_path.is_file() else None
+
+        cache_key = f"{self._get_connection_signature()}:{self._remote_path(relative)}"
+        cached = self._file_cache.get(cache_key)
+        if cached and cached[2].exists():
+            return cached[2]
+        return None
 
     @staticmethod
     def validate_sftp_connection(
@@ -871,6 +904,8 @@ class ServerFilesystem:
                 "port": int(port or 22),
                 "username": username,
                 "timeout": timeout,
+                "banner_timeout": timeout,
+                "auth_timeout": timeout,
                 "look_for_keys": True,
                 "allow_agent": True,
             }
@@ -960,8 +995,20 @@ class ServerFilesystem:
         needs_reconnect = self._sftp_client is None or self._ssh_client is None
 
         if not needs_reconnect:
+            transport = self._ssh_client.get_transport()
+            if transport is None or not transport.is_active():
+                needs_reconnect = True
+
+        # Probing with a stat on every call doubled the round trips of every
+        # operation, so only probe a connection that has been idle a while.
+        now = time.monotonic()
+        if (
+            not needs_reconnect
+            and now - self._last_health_check >= self.SFTP_HEALTH_CHECK_INTERVAL_SECONDS
+        ):
             try:
                 self._sftp_client.stat(self._remote_path(""))
+                self._last_health_check = now
             except Exception:
                 needs_reconnect = True
 
@@ -985,6 +1032,8 @@ class ServerFilesystem:
             "port": int(config.sftp_port or 22),
             "username": config.sftp_username,
             "timeout": config.sftp_timeout,
+            "banner_timeout": config.sftp_timeout,
+            "auth_timeout": config.sftp_timeout,
             "look_for_keys": True,
             "allow_agent": True,
         }
@@ -997,6 +1046,10 @@ class ServerFilesystem:
         client.connect(**connect_kwargs)
         sftp = client.open_sftp()
 
+        channel = sftp.get_channel()
+        if channel is not None:
+            channel.settimeout(self.SFTP_CHANNEL_TIMEOUT_SECONDS)
+
         root_details = sftp.stat(self._remote_path(""))
         if not stat.S_ISDIR(root_details.st_mode):
             sftp.close()
@@ -1005,6 +1058,7 @@ class ServerFilesystem:
                 "Configured remote server path is not a directory."
             )
 
+        self._last_health_check = time.monotonic()
         self._ssh_client = client
         self._sftp_client = sftp
         self._connection_signature = signature

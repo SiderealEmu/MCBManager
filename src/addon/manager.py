@@ -1,7 +1,8 @@
 """Addon management functionality."""
 
 import json
-from typing import List, Optional, Set
+import threading
+from typing import Dict, List, Optional, Set
 
 from ..server import server_fs
 from .models import Addon, PackType, load_json_text_with_comments
@@ -15,9 +16,23 @@ class AddonManager:
         self._resource_packs: List[Addon] = []
         self._development_behavior_packs: List[Addon] = []
         self._development_resource_packs: List[Addon] = []
+        # Filled by refresh(), which runs off the UI thread, so the UI can read
+        # worlds and load order without waiting on SFTP.
+        self._worlds: Optional[List[str]] = None
+        self._world_pack_cache: Dict[str, list] = {}
+        self._cache_lock = threading.RLock()
 
     def refresh(self) -> None:
-        """Refresh the list of installed addons."""
+        """Refresh the list of installed addons.
+
+        Reads the whole server over the filesystem layer, which may be SFTP.
+        Call it from a background thread.
+        """
+        with self._cache_lock:
+            self._world_pack_cache = {}
+            self._worlds = None
+        self._worlds = self._scan_worlds()
+
         self._behavior_packs = self._scan_packs(
             PackType.BEHAVIOR, "behavior_packs"
         )
@@ -33,6 +48,99 @@ class AddonManager:
         self._disable_conflicting_duplicates_in_world_json()
         self._update_enabled_status()
 
+    def prefetch_icons(self) -> None:
+        """Download pack icons so addon cards can show them without waiting.
+
+        Slow over SFTP (a few round trips per pack), so the app calls this in
+        the background after the list is already on screen.
+        """
+        for addon in (
+            self._behavior_packs
+            + self._resource_packs
+            + self._development_behavior_packs
+            + self._development_resource_packs
+        ):
+            if not addon.icon_path:
+                continue
+            try:
+                server_fs.get_local_file_copy(addon.icon_path)
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------
+    # World pack files (world_behavior_packs.json / world_resource_packs.json)
+    # ------------------------------------------------------------------
+
+    def _read_world_packs(self, pack_file: str) -> Optional[list]:
+        """Read a world pack file, using the cache when possible.
+
+        Returns a copy of the list, an empty list when the file is missing, or
+        None when the file exists but can't be read.
+        """
+        with self._cache_lock:
+            cached = self._world_pack_cache.get(pack_file)
+            if cached is not None:
+                return self._copy_entries(cached)
+
+        if not server_fs.exists(pack_file):
+            packs: list = []
+        else:
+            try:
+                packs = server_fs.read_json(pack_file)
+            except (json.JSONDecodeError, OSError, TypeError, ValueError):
+                return None
+            except Exception:
+                return None
+            if not isinstance(packs, list):
+                return None
+
+        with self._cache_lock:
+            self._world_pack_cache[pack_file] = self._copy_entries(packs)
+        return self._copy_entries(packs)
+
+    @staticmethod
+    def _copy_entries(packs: list) -> list:
+        """Copy a pack list so callers can edit entries without touching the cache."""
+        return [dict(p) if isinstance(p, dict) else p for p in packs]
+
+    def _write_world_packs(self, pack_file: str, packs: list) -> None:
+        """Write a world pack file and keep the cache in step."""
+        try:
+            server_fs.write_json(pack_file, packs)
+        except Exception:
+            # The file may or may not have changed: read it again next time.
+            with self._cache_lock:
+                self._world_pack_cache.pop(pack_file, None)
+            raise
+        with self._cache_lock:
+            self._world_pack_cache[pack_file] = self._copy_entries(packs)
+
+    def get_world_pack_entries(self, world_name: str, filename: str) -> list:
+        """Return a copy of a world's pack list (cached after the first read)."""
+        pack_file = server_fs.join("worlds", world_name, filename)
+        return self._read_world_packs(pack_file) or []
+
+    def get_world_pack_positions(self, world_name: str, filename: str) -> Dict[str, int]:
+        """Return pack_id -> load-order index for a world's pack file."""
+        pack_file = server_fs.join("worlds", world_name, filename)
+        packs = self._read_world_packs(pack_file) or []
+
+        positions: Dict[str, int] = {}
+        for idx, pack in enumerate(packs):
+            if not isinstance(pack, dict):
+                continue
+            pack_id = pack.get("pack_id")
+            if pack_id:
+                positions[pack_id] = idx
+        return positions
+
+    def _world_exists(self, world_name: str) -> bool:
+        """Check a world folder exists, using the scanned list when there is one."""
+        if self._worlds is not None:
+            return world_name in self._worlds
+        world_dir = server_fs.join("worlds", world_name)
+        return server_fs.exists(world_dir) and server_fs.is_dir(world_dir)
+
     def _scan_packs(self, pack_type: PackType, pack_dir: str) -> List[Addon]:
         """Scan a pack directory for installed addons."""
         packs = []
@@ -44,8 +152,14 @@ class AddonManager:
             if not item.is_dir:
                 continue
 
+            # One listing per pack instead of an exists() round trip per file.
+            try:
+                names = {entry.name for entry in server_fs.list_dir(item.path)}
+            except Exception:
+                continue
+
             manifest_path = server_fs.join(item.path, "manifest.json")
-            if not server_fs.exists(manifest_path):
+            if "manifest.json" not in names:
                 continue
 
             try:
@@ -55,9 +169,8 @@ class AddonManager:
 
             icon_path = None
             for icon_name in ["pack_icon.png", "pack_icon.jpg"]:
-                candidate = server_fs.join(item.path, icon_name)
-                if server_fs.exists(candidate):
-                    icon_path = candidate
+                if icon_name in names:
+                    icon_path = server_fs.join(item.path, icon_name)
                     break
 
             addon = Addon.from_manifest_data(
@@ -103,17 +216,12 @@ class AddonManager:
         if not behavior_duplicates and not resource_duplicates:
             return
 
-        worlds_path = "worlds"
-        if not server_fs.exists(worlds_path) or not server_fs.is_dir(worlds_path):
-            return
-
-        for world_dir in server_fs.list_dir(worlds_path):
-            if not world_dir.is_dir:
-                continue
+        for world_name in self.get_worlds():
+            world_path = server_fs.join("worlds", world_name)
 
             if behavior_duplicates:
                 behavior_file = server_fs.join(
-                    world_dir.path, "world_behavior_packs.json"
+                    world_path, "world_behavior_packs.json"
                 )
                 self._remove_pack_ids_from_world_file(
                     behavior_file, behavior_duplicates
@@ -121,7 +229,7 @@ class AddonManager:
 
             if resource_duplicates:
                 resource_file = server_fs.join(
-                    world_dir.path, "world_resource_packs.json"
+                    world_path, "world_resource_packs.json"
                 )
                 self._remove_pack_ids_from_world_file(
                     resource_file, resource_duplicates
@@ -152,18 +260,13 @@ class AddonManager:
 
         return addon.uuid in duplicate_uuids
 
-    @staticmethod
-    def _remove_pack_ids_from_world_file(pack_file: str, blocked_uuids: Set[str]) -> None:
+    def _remove_pack_ids_from_world_file(self, pack_file: str, blocked_uuids: Set[str]) -> None:
         """Remove blocked UUID entries from a world pack JSON file."""
-        if not blocked_uuids or not server_fs.exists(pack_file):
+        if not blocked_uuids:
             return
 
-        try:
-            packs = server_fs.read_json(pack_file)
-        except Exception:
-            return
-
-        if not isinstance(packs, list):
+        packs = self._read_world_packs(pack_file)
+        if not packs:
             return
 
         filtered = []
@@ -178,7 +281,7 @@ class AddonManager:
             return
 
         try:
-            server_fs.write_json(pack_file, filtered)
+            self._write_world_packs(pack_file, filtered)
         except Exception:
             pass
 
@@ -186,31 +289,22 @@ class AddonManager:
         """Get the set of enabled pack UUIDs from a world pack file."""
         uuids = set()
 
-        worlds_path = "worlds"
-        if not server_fs.exists(worlds_path) or not server_fs.is_dir(worlds_path):
-            return uuids
-
-        for world_dir in server_fs.list_dir(worlds_path):
-            if not world_dir.is_dir:
-                continue
-
-            pack_file = server_fs.join(world_dir.path, filename)
-            if not server_fs.exists(pack_file):
-                continue
-
-            try:
-                packs = server_fs.read_json(pack_file)
-                for pack in packs:
-                    uuid = pack.get("pack_id", "")
-                    if uuid:
-                        uuids.add(uuid)
-            except (json.JSONDecodeError, TypeError, Exception):
-                pass
+        for world_name in self.get_worlds():
+            pack_file = server_fs.join("worlds", world_name, filename)
+            for pack in self._read_world_packs(pack_file) or []:
+                if isinstance(pack, dict) and pack.get("pack_id"):
+                    uuids.add(pack["pack_id"])
 
         return uuids
 
     def get_worlds(self) -> List[str]:
-        """Get list of available world names."""
+        """Get list of available world names (from the last refresh when there was one)."""
+        if self._worlds is not None:
+            return list(self._worlds)
+        return self._scan_worlds()
+
+    def _scan_worlds(self) -> List[str]:
+        """List world folders on the server."""
         worlds = []
 
         if not server_fs.exists("worlds") or not server_fs.is_dir("worlds"):
@@ -267,27 +361,20 @@ class AddonManager:
 
     def _add_pack_to_world(self, addon: Addon, world_name: str, filename: str) -> bool:
         """Add a pack entry to a world's pack file."""
-        world_dir = server_fs.join("worlds", world_name)
-        if not server_fs.exists(world_dir) or not server_fs.is_dir(world_dir):
+        if not self._world_exists(world_name):
             return False
 
-        pack_file = server_fs.join(world_dir, filename)
-
-        packs = []
-        if server_fs.exists(pack_file):
-            try:
-                packs = server_fs.read_json(pack_file)
-            except (json.JSONDecodeError, OSError, TypeError):
-                packs = []
+        pack_file = server_fs.join("worlds", world_name, filename)
+        packs = self._read_world_packs(pack_file) or []
 
         for pack in packs:
-            if pack.get("pack_id") == addon.uuid:
+            if isinstance(pack, dict) and pack.get("pack_id") == addon.uuid:
                 return True
 
         packs.append(addon.to_pack_entry())
 
         try:
-            server_fs.write_json(pack_file, packs)
+            self._write_world_packs(pack_file, packs)
             addon.enabled = True
             return True
         except Exception:
@@ -297,23 +384,23 @@ class AddonManager:
         self, addon: Addon, world_name: str, filename: str
     ) -> bool:
         """Remove a pack entry from a world's pack file."""
-        world_dir = server_fs.join("worlds", world_name)
-        if not server_fs.exists(world_dir) or not server_fs.is_dir(world_dir):
+        if not self._world_exists(world_name):
             return False
 
-        pack_file = server_fs.join(world_dir, filename)
-        if not server_fs.exists(pack_file):
+        pack_file = server_fs.join("worlds", world_name, filename)
+        packs = self._read_world_packs(pack_file)
+        if packs is None:
+            return False
+
+        remaining = [
+            p for p in packs if not (isinstance(p, dict) and p.get("pack_id") == addon.uuid)
+        ]
+        if len(remaining) == len(packs):
+            addon.enabled = False
             return True
 
         try:
-            packs = server_fs.read_json(pack_file)
-        except (json.JSONDecodeError, OSError, TypeError):
-            return False
-
-        packs = [p for p in packs if p.get("pack_id") != addon.uuid]
-
-        try:
-            server_fs.write_json(pack_file, packs)
+            self._write_world_packs(pack_file, remaining)
             addon.enabled = False
             return True
         except Exception:
@@ -326,19 +413,7 @@ class AddonManager:
         else:
             filename = "world_resource_packs.json"
 
-        pack_file = server_fs.join("worlds", world_name, filename)
-        if not server_fs.exists(pack_file):
-            return False
-
-        try:
-            packs = server_fs.read_json(pack_file)
-            for pack in packs:
-                if pack.get("pack_id") == addon.uuid:
-                    return True
-        except (json.JSONDecodeError, TypeError, Exception):
-            pass
-
-        return False
+        return addon.uuid in self.get_world_pack_positions(world_name, filename)
 
     def get_addon_position(self, addon: Addon, world_name: str) -> Optional[int]:
         """Get the load order position of an addon in a world.
@@ -350,19 +425,7 @@ class AddonManager:
         else:
             filename = "world_resource_packs.json"
 
-        pack_file = server_fs.join("worlds", world_name, filename)
-        if not server_fs.exists(pack_file):
-            return None
-
-        try:
-            packs = server_fs.read_json(pack_file)
-            for i, pack in enumerate(packs):
-                if pack.get("pack_id") == addon.uuid:
-                    return i
-        except (json.JSONDecodeError, TypeError, Exception):
-            pass
-
-        return None
+        return self.get_world_pack_positions(world_name, filename).get(addon.uuid)
 
     def get_enabled_pack_count(self, world_name: str, pack_type: PackType) -> int:
         """Get the total count of enabled packs for a world."""
@@ -373,14 +436,7 @@ class AddonManager:
         )
 
         pack_file = server_fs.join("worlds", world_name, filename)
-        if not server_fs.exists(pack_file):
-            return 0
-
-        try:
-            packs = server_fs.read_json(pack_file)
-            return len(packs)
-        except (json.JSONDecodeError, TypeError, Exception):
-            return 0
+        return len(self._read_world_packs(pack_file) or [])
 
     def move_addon_priority(self, addon: Addon, world_name: str, direction: int) -> bool:
         """Move an addon's priority position.
@@ -400,17 +456,13 @@ class AddonManager:
         )
 
         pack_file = server_fs.join("worlds", world_name, filename)
-        if not server_fs.exists(pack_file):
-            return False
-
-        try:
-            packs = server_fs.read_json(pack_file)
-        except (json.JSONDecodeError, TypeError, Exception):
+        packs = self._read_world_packs(pack_file)
+        if not packs:
             return False
 
         current_index = None
         for i, pack in enumerate(packs):
-            if pack.get("pack_id") == addon.uuid:
+            if isinstance(pack, dict) and pack.get("pack_id") == addon.uuid:
                 current_index = i
                 break
 
@@ -424,7 +476,7 @@ class AddonManager:
         packs[current_index], packs[new_index] = packs[new_index], packs[current_index]
 
         try:
-            server_fs.write_json(pack_file, packs)
+            self._write_world_packs(pack_file, packs)
             return True
         except Exception:
             return False
@@ -444,20 +496,9 @@ class AddonManager:
         Returns None when the addon is not enabled in the world or has no
         subpack selected (Minecraft then loads the pack without a subpack).
         """
-        pack_file = server_fs.join(
-            "worlds", world_name, self._world_pack_filename(addon)
+        packs = self.get_world_pack_entries(
+            world_name, self._world_pack_filename(addon)
         )
-        if not server_fs.exists(pack_file):
-            return None
-
-        try:
-            packs = server_fs.read_json(pack_file)
-        except Exception:
-            return None
-
-        if not isinstance(packs, list):
-            return None
-
         for pack in packs:
             if isinstance(pack, dict) and pack.get("pack_id") == addon.uuid:
                 subpack = pack.get("subpack")
@@ -486,15 +527,8 @@ class AddonManager:
         pack_file = server_fs.join(
             "worlds", world_name, self._world_pack_filename(addon)
         )
-        if not server_fs.exists(pack_file):
-            return False
-
-        try:
-            packs = server_fs.read_json(pack_file)
-        except Exception:
-            return False
-
-        if not isinstance(packs, list):
+        packs = self._read_world_packs(pack_file)
+        if not packs:
             return False
 
         found = False
@@ -517,7 +551,7 @@ class AddonManager:
             return True
 
         try:
-            server_fs.write_json(pack_file, packs)
+            self._write_world_packs(pack_file, packs)
             return True
         except Exception:
             return False
