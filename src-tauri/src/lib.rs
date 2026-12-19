@@ -22,6 +22,15 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
+/// Trace to stderr when MCB_DEBUG is set (used by the CI launch checks).
+macro_rules! debug_log {
+    ($($t:tt)*) => {
+        if std::env::var_os("MCB_DEBUG").is_some() {
+            eprintln!("[mcb] {}", format!($($t)*));
+        }
+    };
+}
+
 // ------------------------------------------------------------------ state ---
 
 #[derive(Default)]
@@ -108,7 +117,12 @@ impl AppState {
         }
         Ok(match cfg.connection_type {
             ConnectionType::Local => Box::new(LocalFs::new(&cfg.server_path)),
-            ConnectionType::Sftp => Box::new(SftpFs::new(sftp_settings(cfg, None))),
+            ConnectionType::Sftp => {
+                debug_log!("reading the SFTP password from the credential store");
+                let settings = sftp_settings(cfg, None);
+                debug_log!("password read (empty: {})", settings.password.is_empty());
+                Box::new(SftpFs::new(settings))
+            }
         })
     }
 
@@ -514,10 +528,15 @@ async fn save_connection(app: AppHandle, input: ConnectionInput) -> AppResult<Se
 #[tauri::command]
 async fn refresh_library(app: AppHandle) -> AppResult<Snapshot> {
     blocking(app, |st, app| {
+        debug_log!("refresh_library (configured: {})", st.config.lock().is_configured());
         if !st.config.lock().is_configured() {
             return Ok(snapshot(st));
         }
-        full_scan(st)?;
+        if let Err(e) = full_scan(st) {
+            debug_log!("scan failed: {} ({})", e.message, e.code);
+            return Err(e);
+        }
+        debug_log!("scan done: {} addons", st.cache.lock().addons.len());
         let status = current_status(st, Duration::from_millis(0));
         let _ = app.emit("status", &status);
         Ok(snapshot(st))
@@ -852,6 +871,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::new())
         .setup(|app| {
+            debug_log!("setup; config configured: {}", app.state::<AppState>().config.lock().is_configured());
             start_status_loop(app.handle().clone());
             Ok(())
         })

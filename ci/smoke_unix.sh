@@ -58,7 +58,7 @@ failed=()
 for n in $(seq "$launches"); do
   echo "::group::$label launch $n of $launches"
   before=$(wc -l <"$logs/sftp-slow.log" 2>/dev/null || echo 0)
-  "$exe" >"$logs/$label-launch$n.out" 2>&1 &
+  MCB_DEBUG=1 "$exe" >"$logs/$label-launch$n.out" 2>&1 &
   pid=$!
   ok=1
   for i in $(seq "$seconds"); do

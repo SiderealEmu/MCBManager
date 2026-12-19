@@ -99,6 +99,13 @@ jobs:
             [ -f "$f" ] || continue
             echo "::group::$(basename "$f")"; tail -100 "$f"; echo "::endgroup::"
           done
+          # Screenshots as base64 JPEG, readable from the log alone.
+          for f in "$RUNNER_TEMP"/mcb-logs/*.png; do
+            [ -f "$f" ] || continue
+            echo "BEGIN-SCREENSHOT $(basename "$f")"
+            python3 -c "import sys,io,base64; from PIL import Image; im=Image.open(sys.argv[1]).convert('RGB'); im.thumbnail((1000,1000)); b=io.BytesIO(); im.save(b,'JPEG',quality=60); print(base64.b64encode(b.getvalue()).decode())" "$f"
+            echo "END-SCREENSHOT"
+          done
 
       - uses: actions/upload-artifact@v4
         if: always()
