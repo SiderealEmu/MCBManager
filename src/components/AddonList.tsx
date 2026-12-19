@@ -93,7 +93,7 @@ export function AddonList() {
   )
 
   const { all, visible, attention, enabled, disabled, order } = useMemo(() => {
-    const all = packsForView(snapshot?.addons ?? [], view)
+    const all = packsForView(snapshot?.addons ?? [], view, world)
     const order = snapshot?.worlds.find((w) => w.name === world)?.[packType] ?? []
     const pos = new Map(order.map((u, i) => [u, i]))
     const visible = all.filter((a) => (showDefaults || !a.isDefault) && matches(a, search))

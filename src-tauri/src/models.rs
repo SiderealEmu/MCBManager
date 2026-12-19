@@ -81,6 +81,9 @@ pub struct Addon {
     pub beta_api_dependencies: Vec<String>,
     /// Path of the copy with the same UUID in the opposite (normal/dev) folder.
     pub duplicate_of: Option<String>,
+    /// Set for packs stored inside a world (`worlds/<world>/behavior_packs/...`):
+    /// only that world can load them.
+    pub world: Option<String>,
 }
 
 pub fn version_string(v: &[i64]) -> String {
@@ -274,6 +277,7 @@ pub fn addon_from_manifest(
         missing_dependencies: vec![],
         beta_api_dependencies: vec![],
         duplicate_of: None,
+        world: None,
     })
 }
 

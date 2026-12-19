@@ -40,38 +40,8 @@ pub fn scan(
     let mut warnings = Vec::new();
 
     for (pack_type, development) in PACK_DIRS {
-        let dir = pack_type.dir(development);
-        if !fs.is_dir(dir) {
-            continue;
-        }
-        for entry in fs.list(dir)?.into_iter().filter(|e| e.is_dir) {
-            let Ok(children) = fs.list(&entry.path) else { continue };
-            let names: HashSet<String> = children.iter().map(|c| c.name.to_lowercase()).collect();
-            if !names.contains("manifest.json") {
-                continue;
-            }
-            let manifest_name = children
-                .iter()
-                .find(|c| c.name.eq_ignore_ascii_case("manifest.json"))
-                .map(|c| c.name.clone())
-                .unwrap_or_else(|| "manifest.json".into());
-            let manifest = match fs.read_json(&join(&[&entry.path, &manifest_name])) {
-                Ok(m) => m,
-                Err(e) => {
-                    warnings.push(format!("{}: unreadable manifest ({})", entry.path, e.message));
-                    continue;
-                }
-            };
-            let icon = ["pack_icon.png", "pack_icon.jpg", "pack_icon.jpeg"]
-                .iter()
-                .find_map(|n| children.iter().find(|c| c.name.eq_ignore_ascii_case(n)))
-                .map(|c| c.path.clone());
-            if let Some(a) = addon_from_manifest(&manifest, pack_type, development, &entry.path, icon) {
-                addons.push(a);
-            }
-        }
+        scan_dir(fs, pack_type.dir(development), pack_type, development, &mut addons, &mut warnings)?;
     }
-
     // Packs installed in both the normal and development folders conflict.
     let mut dup_keys: HashMap<(PackType, String), Vec<usize>> = HashMap::new();
     for (i, a) in addons.iter().enumerate() {
@@ -104,6 +74,27 @@ pub fn scan(
         worlds = read_worlds(fs)?;
     }
 
+    // Packs stored inside a world folder (what a world exported from the game
+    // carries). A copy that is also installed server-wide is left out of the
+    // list, since the world entry refers to both and the server-wide copy is
+    // the one MCBManager manages.
+    let server_wide: HashSet<(PackType, String)> = addons.iter().map(|a| (a.pack_type, a.uuid.clone())).collect();
+    for w in &worlds {
+        for pt in [PackType::Behavior, PackType::Resource] {
+            let dir = join(&["worlds", &w.name, pt.dir(false)]);
+            let mut found = Vec::new();
+            scan_dir(fs, &dir, pt, false, &mut found, &mut warnings)?;
+            for mut a in found {
+                if !a.uuid.is_empty() && server_wide.contains(&(pt, a.uuid.clone())) {
+                    continue;
+                }
+                a.id = a.path.clone();
+                a.world = Some(w.name.clone());
+                addons.push(a);
+            }
+        }
+    }
+
     let installed: HashSet<String> = addons.iter().map(|a| a.uuid.clone()).collect();
     for a in &mut addons {
         a.is_default = default_uuids.contains(&a.uuid);
@@ -121,7 +112,45 @@ pub fn scan(
     Ok(ScanResult { addons, worlds, warnings })
 }
 
-fn read_worlds(fs: &mut dyn ServerFs) -> AppResult<Vec<World>> {
+/// Collect the packs (folders holding a manifest.json) directly inside `dir`.
+fn scan_dir(
+    fs: &mut dyn ServerFs,
+    dir: &str,
+    pack_type: PackType,
+    development: bool,
+    addons: &mut Vec<Addon>,
+    warnings: &mut Vec<String>,
+) -> AppResult<()> {
+    if !fs.is_dir(dir) {
+        return Ok(());
+    }
+    for entry in fs.list(dir)?.into_iter().filter(|e| e.is_dir) {
+        let Ok(children) = fs.list(&entry.path) else { continue };
+        let Some(manifest_name) =
+            children.iter().find(|c| c.name.eq_ignore_ascii_case("manifest.json")).map(|c| c.name.clone())
+        else {
+            continue;
+        };
+        let manifest = match fs.read_json(&join(&[&entry.path, &manifest_name])) {
+            Ok(m) => m,
+            Err(e) => {
+                warnings.push(format!("{}: unreadable manifest ({})", entry.path, e.message));
+                continue;
+            }
+        };
+        let icon = ["pack_icon.png", "pack_icon.jpg", "pack_icon.jpeg"]
+            .iter()
+            .find_map(|n| children.iter().find(|c| c.name.eq_ignore_ascii_case(n)))
+            .map(|c| c.path.clone());
+        if let Some(a) = addon_from_manifest(&manifest, pack_type, development, &entry.path, icon) {
+            addons.push(a);
+        }
+    }
+    Ok(())
+}
+
+/// Read every world's enabled pack lists.
+pub fn read_worlds(fs: &mut dyn ServerFs) -> AppResult<Vec<World>> {
     let mut worlds = Vec::new();
     if !fs.is_dir("worlds") {
         return Ok(worlds);
@@ -186,6 +215,12 @@ pub fn set_enabled(fs: &mut dyn ServerFs, world: &str, addon: &Addon, enabled: b
     let mut list = read_list(fs, world, addon.pack_type);
     let present = list.iter().any(|v| entry_id(v) == Some(&addon.uuid));
     if enabled {
+        if let Some(home) = addon.world.as_deref().filter(|w| *w != world) {
+            return Err(AppError::new(
+                "other_world",
+                format!("\"{}\" is stored inside the world \"{home}\", so only that world can use it.", addon.name),
+            ));
+        }
         if addon.duplicate_of.is_some() {
             return Err(AppError::new(
                 "duplicate",
@@ -352,6 +387,44 @@ mod tests {
 
         set_subpack(&mut fs, "W", &t, None).unwrap();
         assert!(read_list(&mut fs, "W", PackType::Resource)[0].get("subpack").is_none());
+    }
+
+    /// Issue #1: packs stored inside a world folder are listed for that world
+    /// and count as installed when checking dependencies.
+    #[test]
+    fn world_folder_packs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut fs = LocalFs::new(tmp.path());
+        fs.mkdirs("worlds/Other").unwrap();
+        pack(&mut fs, "Server", "us", json!([{"uuid": "uw", "version": [1,0,0]}]));
+        let wp = |name: &str, uuid: &str| json!({"header": {"name": name, "uuid": uuid, "version": [1,0,0]}});
+        fs.write_json("worlds/Map/behavior_packs/Logic/manifest.json", &wp("Logic", "uw")).unwrap();
+        fs.write_json("worlds/Map/resource_packs/Tex/manifest.json", &wp("Tex", "ut")).unwrap();
+        // Same pack as a server-wide one: listed once (the server-wide copy).
+        fs.write_json("worlds/Map/behavior_packs/ServerCopy/manifest.json", &wp("Server", "us")).unwrap();
+        // Also installed as a dev pack: the dev copy is listed, and is not a "duplicate".
+        fs.write_json("development_resource_packs/Tex/manifest.json", &wp("Tex dev", "ut")).unwrap();
+        fs.write_json("worlds/Map/resource_packs/Sky/manifest.json", &wp("Sky", "uq")).unwrap();
+        fs.write_json("worlds/Map/world_behavior_packs.json", &json!([{"pack_id": "uw", "version": [1,0,0]}])).unwrap();
+
+        let r = scan(&mut fs, &HashSet::new(), None).unwrap();
+        let by = |uuid: &str, world: Option<&str>| {
+            r.addons.iter().find(|a| a.uuid == uuid && a.world.as_deref() == world).cloned()
+        };
+        let logic = by("uw", Some("Map")).expect("world behavior pack listed");
+        assert_eq!(logic.path, "worlds/Map/behavior_packs/Logic");
+        assert_eq!(logic.id, logic.path);
+        assert!(by("uq", Some("Map")).is_some());
+        assert!(by("ut", Some("Map")).is_none() && by("ut", None).is_some());
+        assert!(r.addons.iter().all(|a| a.duplicate_of.is_none()));
+        assert_eq!(r.addons.iter().filter(|a| a.uuid == "us").count(), 1);
+        assert!(by("us", None).unwrap().missing_dependencies.is_empty());
+        assert_eq!(r.worlds.iter().find(|w| w.name == "Map").unwrap().behavior, vec!["uw"]);
+
+        // A world pack can only be enabled in its own world.
+        assert_eq!(set_enabled(&mut fs, "Other", &logic, true).unwrap_err().code, "other_world");
+        set_enabled(&mut fs, "Map", &logic, false).unwrap();
+        assert!(read_worlds(&mut fs).unwrap().iter().find(|w| w.name == "Map").unwrap().behavior.is_empty());
     }
 
     #[test]

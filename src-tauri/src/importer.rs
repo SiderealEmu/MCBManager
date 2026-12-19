@@ -585,6 +585,50 @@ mod tests {
         assert_eq!(w[0]["version"], json!([1, 1, 0]));
     }
 
+    /// Issue #2: a big decrypted resource pack (Actions & Stuff) hung the 1.x
+    /// import and its manifest then crashed 1.x on startup. Mimic its shape:
+    /// format_version 3 with string versions, a list min_engine_version with
+    /// string parts, comments, subpacks and thousands of files.
+    #[test]
+    fn imports_large_pack_with_unusual_manifest() {
+        let work = tempfile::tempdir().unwrap();
+        let server = tempfile::tempdir().unwrap();
+        let mut fs = LocalFs::new(server.path());
+        let manifest = r#"{
+            // decrypted pack
+            "format_version": 3,
+            "header": {"name": "Actions & Stuff", "uuid": "as-rp", "version": "1.9.2",
+                       "min_engine_version": ["1", "21", "40"]},
+            "modules": [{"type": "resources", "uuid": "as-rp-m", "version": "1.9.2"}],
+            "subpacks": [{"folder_name": "lite", "name": "Lite", "memory_tier": 1}],
+            "metadata": {"authors": [{"name": "Oreville"}]},
+        }"#;
+        let mut entries: Vec<(String, String)> = vec![("Actions & Stuff/manifest.json".into(), manifest.into())];
+        for i in 0..3000 {
+            entries.push((format!("Actions & Stuff/textures/d{}/t{i}.png", i % 40), "x".repeat(200)));
+        }
+        let pack = work.path().join("Actions & Stuff.mcpack");
+        let refs: Vec<(&str, String)> = entries.iter().map(|(n, b)| (n.as_str(), b.clone())).collect();
+        write_pack_zip(&pack, &refs);
+
+        let emit = |_e: ImportEvent| {};
+        let ctx = ImportContext { to_development: false, server_version: Some(vec![1, 21, 50]), installed: vec![], emit: &emit };
+        let started = std::time::Instant::now();
+        let report = import_paths(&mut fs, &[pack], &ctx);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert!(started.elapsed().as_secs() < 30, "import took {:?}", started.elapsed());
+
+        fs.mkdirs("worlds/w").unwrap();
+        let scan = library::scan(&mut fs, &Default::default(), Some(&[1, 21, 50])).unwrap();
+        let a = &scan.addons[0];
+        assert_eq!((a.name.as_str(), a.version.clone(), a.min_engine_version.clone()), ("Actions & Stuff", vec![1, 9, 2], vec![1, 21, 40]));
+        assert!(a.compatible);
+        assert_eq!(a.author, "Oreville");
+        assert_eq!(a.subpacks.len(), 1);
+        assert_eq!(crate::fs::count_files(&server.path().join(&a.path), None), 3001);
+        library::set_enabled(&mut fs, "w", a, true).unwrap();
+    }
+
     #[test]
     fn rejects_zip_slip() {
         let work = tempfile::tempdir().unwrap();
