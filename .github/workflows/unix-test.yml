@@ -1,0 +1,122 @@
+name: Linux and macOS tests
+
+# Builds MCBManager on Linux and macOS runners, runs the Rust tests and the
+# SFTP round trip against the CI server, then launches the real app against a
+# slow SFTP server with a password saved the way 1.5.1 saves it (see
+# ci/smoke_unix.sh). Windows has its own workflow (windows-test.yml).
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unix-test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  SFTP_USER: mcb
+  SFTP_PASSWORD: "ci only pässword!"
+  PYTHONUTF8: "1"
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-22.04
+          - name: macOS (Apple Silicon)
+            os: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev \
+            libsecret-1-dev libdbus-1-dev xvfb imagemagick gnome-keyring dbus-x11
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          pip install paramiko keyring pillow
+          if [ "$RUNNER_OS" = Linux ]; then pip install secretstorage; fi
+          npm ci
+
+      - name: Type check and web build
+        run: npm run build:web
+
+      - name: Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build the app
+        run: npx tauri build --no-bundle
+
+      - name: SFTP round trip, then launch checks
+        timeout-minutes: 15
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            dbus-run-session -- bash -c '
+              echo -n ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+              xvfb-run -a -s "-screen 0 1280x820x24" ci/unix_checks.sh linux'
+          else
+            # Python keyring saves its Keychain item for python only, so the
+            # app reading it gets a one-time "allow" prompt on a real Mac. A
+            # runner can't click that, so store the item ourselves, in a CI
+            # keychain whose partition list lets unsigned apps read it, with
+            # the same service and account names 1.5.1 uses.
+            MCB_SEED_NO_KEYRING=1 SMOKE_SERVERS_ONLY=1 ci/smoke_unix.sh x x
+            kc="$RUNNER_TEMP/mcb-ci.keychain-db"
+            security create-keychain -p ci "$kc"
+            security set-keychain-settings "$kc"
+            security unlock-keychain -p ci "$kc"
+            security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+            security default-keychain -s "$kc"
+            security add-generic-password -A -s MCBManager -a sftp_password -w "$SFTP_PASSWORD" "$kc"
+            security set-generic-password-partition-list -S "apple-tool:,apple:,unsigned:" -s MCBManager -k ci "$kc" >/dev/null
+            ci/unix_checks.sh macos
+          fi
+
+      - name: Show server logs
+        if: always()
+        run: |
+          for f in "$RUNNER_TEMP"/mcb-logs/*.log "$RUNNER_TEMP"/mcb-logs/*.out "$RUNNER_TEMP"/mcb-logs/*.txt; do
+            [ -f "$f" ] || continue
+            echo "::group::$(basename "$f")"; tail -100 "$f"; echo "::endgroup::"
+          done
+          # Screenshots as base64 JPEG, readable from the log alone.
+          for f in "$RUNNER_TEMP"/mcb-logs/*.png; do
+            [ -f "$f" ] || continue
+            echo "BEGIN-SCREENSHOT $(basename "$f")"
+            python3 -c "import sys,io,base64; from PIL import Image; im=Image.open(sys.argv[1]).convert('RGB'); im.thumbnail((1000,1000)); b=io.BytesIO(); im.save(b,'JPEG',quality=60); print(base64.b64encode(b.getvalue()).decode())" "$f"
+            echo "END-SCREENSHOT"
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ runner.os }}-launch
+          path: ${{ runner.temp }}/mcb-logs/
+          if-no-files-found: ignore

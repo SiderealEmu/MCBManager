@@ -1,8 +1,8 @@
 name: Windows tests
 
-# Builds and tests MCBManager on a Windows runner: unit tests, the PyInstaller
-# and Tauri builds, SFTP against a throwaway local server, and a real launch of
-# each app that fails if its window stops responding.
+# Builds and tests MCBManager on a Windows runner: unit tests, the Tauri build,
+# SFTP against a throwaway local server, and a real launch of the app that
+# fails if its window stops responding.
 #
 # Run it on any branch, tag or commit from the Actions tab ("Run workflow"),
 # or with: gh workflow run windows-test.yml -f refs="main,some-branch"
@@ -50,77 +50,6 @@ jobs:
           refs = [r.strip() for r in os.environ.get("INPUT", "").split(",") if r.strip()]
           print("list=" + json.dumps(refs or [os.environ["DEFAULT"]]))
           EOF
-
-  python:
-    name: Python app (${{ matrix.ref }})
-    needs: refs
-    runs-on: windows-latest
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        ref: ${{ fromJSON(needs.refs.outputs.list) }}
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          path: tools
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ matrix.ref }}
-          path: app
-
-      - id: has
-        run: |
-          "python=$(Test-Path app/requirements.txt)".ToLower() >> $env:GITHUB_OUTPUT
-          "tests=$(Test-Path app/tests)".ToLower() >> $env:GITHUB_OUTPUT
-
-      - uses: actions/setup-python@v5
-        if: steps.has.outputs.python == 'true'
-        with:
-          python-version: "3.11"
-
-      - name: Install dependencies
-        if: steps.has.outputs.python == 'true'
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r app/requirements.txt pytest pyinstaller paramiko keyring
-
-      - name: Unit tests
-        if: steps.has.outputs.tests == 'true'
-        working-directory: app
-        run: python -m pytest -v tests
-
-      - name: SFTP checks against the local server
-        if: steps.has.outputs.python == 'true'
-        working-directory: app
-        run: |
-          . ../tools/ci/start_servers.ps1
-          python ../tools/ci/python_sftp_check.py "$env:SFTP_PASSWORD"
-
-      - name: Build with PyInstaller
-        if: steps.has.outputs.python == 'true'
-        working-directory: app
-        run: pyinstaller --onefile --windowed --name MCBManager --add-data "assets;assets" --collect-all customtkinter main.py
-
-      - name: Launch the app against a slow SFTP server
-        if: steps.has.outputs.python == 'true'
-        run: ./tools/ci/run_smoke.ps1 -Exe app/dist/MCBManager.exe -Label python
-
-      - name: Show server logs and screenshot
-        if: always() && steps.has.outputs.python == 'true'
-        run: ./tools/ci/dump_logs.ps1
-
-      - uses: actions/upload-artifact@v4
-        if: always() && steps.has.outputs.python == 'true'
-        with:
-          name: windows-python-${{ strategy.job-index }}
-          path: |
-            ${{ runner.temp }}/mcb-logs/
-            app/dist/MCBManager.exe
-          if-no-files-found: ignore
 
   tauri:
     name: Tauri app (${{ matrix.ref }})

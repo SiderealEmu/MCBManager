@@ -3,12 +3,13 @@
 Writes ~/.minecraft_addon_manager/config.json pointing at the CI SFTP server,
 and stores the password with Python `keyring` under the same service and
 account names 1.5.1 uses, so each app has to find it in the OS credential
-store (Windows Credential Manager on the runner).
+store (Windows Credential Manager, macOS Keychain or Secret Service on the runner).
 
 Usage: seed_server.py <server_dir> <remote_path> <port> <user> <password>
 """
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -83,7 +84,11 @@ cfg_dir.mkdir(parents=True, exist_ok=True)
     encoding="utf-8",
 )
 
-keyring.set_password("MCBManager", "sftp_password", password)
-assert keyring.get_password("MCBManager", "sftp_password") == password
-print(f"keyring backend: {keyring.get_keyring()!r}")
+if os.environ.get("MCB_SEED_NO_KEYRING") == "1":
+    # The caller stores the password itself (see unix-test.yml on macOS).
+    print("password not stored; MCB_SEED_NO_KEYRING=1")
+else:
+    keyring.set_password("MCBManager", "sftp_password", password)
+    assert keyring.get_password("MCBManager", "sftp_password") == password
+    print(f"keyring backend: {keyring.get_keyring()!r}")
 print(f"seeded {root} and {cfg_dir / 'config.json'}")

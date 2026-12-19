@@ -21,3 +21,7 @@ release/
 Thumbs.db
 /src-tauri/target/
 /src-tauri/gen/
+
+# Python
+__pycache__/
+*.py[cod]
