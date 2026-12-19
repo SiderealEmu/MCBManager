@@ -14,8 +14,9 @@
   --fg: #0f1729;
   --muted: #5a6478;
   --faint: #97a1b3;
-  --accent: #16a34a;
-  --accent-strong: #15803d;
+  /* Blue from the logo and the 1.x (customtkinter "blue") theme. */
+  --accent: #1f6aa5;
+  --accent-strong: #144870;
   --accent-fg: #ffffff;
   --danger: #dc2626;
   --warn: #d97706;
@@ -36,9 +37,9 @@
   --fg: #e8eaf0;
   --muted: #8c95a8;
   --faint: #596174;
-  --accent: #4ade80;
-  --accent-strong: #22c55e;
-  --accent-fg: #04220f;
+  --accent: #5cbeff;
+  --accent-strong: #3b8ed0;
+  --accent-fg: #03182a;
   --danger: #f87171;
   --warn: #fbbf24;
   --info: #60a5fa;
