@@ -75,17 +75,20 @@ jobs:
         run: npx tauri build --no-bundle
 
       - name: SFTP round trip, then launch checks
+        timeout-minutes: 15
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             dbus-run-session -- bash -c '
               echo -n ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null
               xvfb-run -a -s "-screen 0 1280x820x24" ci/unix_checks.sh linux'
           else
-            # Python keyring saves the item for python only, so another app
-            # reading it gets a one-time "allow" prompt on a real Mac. A runner
-            # can't click it; let any app read the CI test item instead.
-            SMOKE_SERVERS_ONLY=1 ci/smoke_unix.sh x x
-            security add-generic-password -U -A -s MCBManager -a sftp_password -w "$SFTP_PASSWORD"
+            # Python keyring saves its Keychain item for python only, so the
+            # app reading it gets a one-time "allow" prompt on a real Mac (and
+            # so does `security` changing it). A runner can't click that, so
+            # store the item ourselves, readable by any app, with the same
+            # service and account names 1.5.1 uses.
+            MCB_SEED_NO_KEYRING=1 SMOKE_SERVERS_ONLY=1 ci/smoke_unix.sh x x
+            security add-generic-password -A -s MCBManager -a sftp_password -w "$SFTP_PASSWORD"
             ci/unix_checks.sh macos
           fi
 
