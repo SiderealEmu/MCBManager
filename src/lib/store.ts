@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { create } from 'zustand'
 import { api, ApiError } from './api'
+import { stripFormatting } from './mc'
 import type { Addon, PackType, ServerStatus, Settings, Snapshot, UpdateInfo } from './types'
 
 export type View = 'behavior' | 'resource' | 'dev-behavior' | 'dev-resource' | 'server'
@@ -200,6 +201,14 @@ export const useStore = create<State & Actions>((set, get) => ({
     set({ snapshot: optimistic, pending: { ...get().pending, [addon.id]: true } })
     try {
       get().setSnapshot(await api.setEnabled(world, addon.id, enabled))
+      const missing = addon.missingDependencies.length
+      if (enabled && missing) {
+        get().toast({
+          kind: 'warning',
+          title: `Enabled ${stripFormatting(addon.name)}`,
+          body: `It needs ${missing} pack${missing === 1 ? '' : 's'} MCBManager can't find. If the server doesn't load it, install the missing dependencies.`
+        })
+      }
     } catch (e) {
       set({ snapshot })
       get().fail(e, `Couldn't ${enabled ? 'enable' : 'disable'} ${addon.name}`)
@@ -259,13 +268,20 @@ export const useStore = create<State & Actions>((set, get) => ({
       return
     }
     try {
+      const missing = enabled
+        ? (get().snapshot?.addons ?? []).filter((a) => ids.includes(a.id) && a.missingDependencies.length).length
+        : 0
       const r = await api.bulkSetEnabled(world, ids, enabled)
       get().setSnapshot(r.snapshot)
       set({ selected: [] })
+      const notes = [
+        r.skipped.length ? `Skipped: ${r.skipped.join(', ')}` : '',
+        missing ? `${missing} of them ${missing === 1 ? 'is' : 'are'} missing dependencies.` : ''
+      ].filter(Boolean)
       get().toast({
-        kind: r.skipped.length ? 'warning' : 'success',
+        kind: notes.length ? 'warning' : 'success',
         title: `${enabled ? 'Enabled' : 'Disabled'} ${r.changed} pack${r.changed === 1 ? '' : 's'}`,
-        body: r.skipped.length ? `Skipped: ${r.skipped.join(', ')}` : undefined
+        body: notes.length ? notes.join(' ') : undefined
       })
     } catch (e) {
       get().fail(e)
@@ -296,7 +312,11 @@ export const useStore = create<State & Actions>((set, get) => ({
 }))
 
 /** Packs for a given sidebar view. */
-export function packsForView(addons: Addon[], view: View): Addon[] {
+export function packsForView(addons: Addon[], view: View, world: string | null): Addon[] {
+  return packsOfType(addons, view).filter((a) => !a.world || a.world === world)
+}
+
+function packsOfType(addons: Addon[], view: View): Addon[] {
   switch (view) {
     case 'behavior':
       return addons.filter((a) => a.packType === 'behavior' && !a.development)

@@ -106,7 +106,7 @@ function NavItem({ view, icon, label }: { view: View; icon: ReactNode; label: st
   const snapshot = useStore((s) => s.snapshot)
   const world = useStore((s) => s.world)
   const showDefaults = useStore((s) => s.showDefaults)
-  const packs = packsForView(snapshot?.addons ?? [], view).filter((a) => showDefaults || !a.isDefault)
+  const packs = packsForView(snapshot?.addons ?? [], view, world).filter((a) => showDefaults || !a.isDefault)
   const w = snapshot?.worlds.find((x) => x.name === world)
   const type = view.includes('resource') ? 'resource' : 'behavior'
   const enabled = packs.filter((a) => w?.[type].includes(a.uuid)).length

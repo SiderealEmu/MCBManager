@@ -14,7 +14,7 @@ function addon(n: number, name: string, type: 'behavior' | 'resource', extra: Pa
     id: `${dir}/${folder}`, uuid: uuid(n), name, description: '', version: [1, n % 4, n % 3], packType: type, development: dev,
     path: `${dir}/${folder}`, folderName: folder, iconPath: null, minEngineVersion: [1, 20, 0], author: '', url: '', license: '',
     formatVersion: '2', dependencies: [], subpacks: [], capabilities: [], isDefault: false, compatible: true,
-    missingDependencies: [], betaApiDependencies: [], duplicateOf: null, ...extra
+    missingDependencies: [], betaApiDependencies: [], duplicateOf: null, world: null, ...extra
   }
 }
 
@@ -31,7 +31,8 @@ const addons: Addon[] = [
   addon(103, 'Clear Glass', 'resource', { description: 'Removes the streaks from glass blocks.' }),
   addon(104, 'Actions & Stuff', 'resource', { description: 'Animated player actions and new item models.', author: 'Oreville' }),
   addon(201, 'Test Mobs', 'behavior', { development: true, description: 'Work-in-progress mobs.' }),
-  addon(2, 'True Survival', 'behavior', { development: true, description: 'Dev copy.' })
+  addon(2, 'True Survival', 'behavior', { development: true, description: 'Dev copy.' }),
+  addon(301, 'Skyblock Map Logic', 'behavior', { world: 'Bedrock level', id: 'worlds/Bedrock level/behavior_packs/Skyblock', path: 'worlds/Bedrock level/behavior_packs/Skyblock', description: 'Shipped inside the world.' })
 ]
 const ts = addons.find((a) => a.development && a.uuid === uuid(2))!
 ts.duplicateOf = 'behavior_packs/True_Survival'

@@ -249,15 +249,12 @@ fn recompute_defaults(st: &AppState) {
     }
 }
 
+/// Re-read only the world pack lists after a change to them. Enabling,
+/// disabling or reordering doesn't change which packs are installed, so this
+/// skips re-reading every manifest (a round trip per pack over SFTP).
 fn refresh_worlds(st: &AppState) -> AppResult<()> {
-    let defaults: HashSet<String> = st.config.lock().default_pack_uuids.iter().cloned().collect();
-    // World files are small; a full rescan keeps duplicate handling consistent.
-    let version = st.server_version();
-    let r = st.with_fs(|fs| library::scan(fs, &defaults, version.as_deref()))?;
-    let mut cache = st.cache.lock();
-    cache.addons = r.addons;
-    cache.worlds = r.worlds;
-    cache.warnings = r.warnings;
+    let worlds = st.with_fs(library::read_worlds)?;
+    st.cache.lock().worlds = worlds;
     Ok(())
 }
 
@@ -323,8 +320,13 @@ fn current_status(st: &AppState, max_age: Duration) -> ServerStatus {
     fresh
 }
 
+/// How long a status result may be reused before a change. The status loop
+/// refreshes it every few seconds, so a change rarely waits on a fresh ping
+/// (up to 2.5 s over SFTP when the server doesn't answer).
+const STATUS_REUSE: Duration = Duration::from_secs(10);
+
 fn ensure_stopped(st: &AppState) -> AppResult<()> {
-    if current_status(st, Duration::from_secs(3)).state == "running" {
+    if current_status(st, STATUS_REUSE).state == "running" {
         return Err(AppError::server_running());
     }
     Ok(())
@@ -548,17 +550,9 @@ async fn refresh_library(app: AppHandle) -> AppResult<Snapshot> {
 async fn set_addon_enabled(app: AppHandle, world: String, id: String, enabled: bool) -> AppResult<Snapshot> {
     blocking(app, move |st, _| {
         ensure_stopped(st)?;
+        // Packs with missing dependencies can still be enabled (the UI warns):
+        // the dependency may be provided some way MCBManager can't see.
         let addon = find_addon(st, &id)?;
-        if enabled && !addon.missing_dependencies.is_empty() {
-            return Err(AppError::new(
-                "missing_dependencies",
-                format!(
-                    "\"{}\" needs {} pack(s) that aren't installed. Install its dependencies first.",
-                    addon.name,
-                    addon.missing_dependencies.len()
-                ),
-            ));
-        }
         st.with_fs(|fs| library::set_enabled(fs, &world, &addon, enabled))?;
         refresh_worlds(st)?;
         Ok(snapshot(st))
@@ -594,10 +588,6 @@ async fn bulk_set_enabled(app: AppHandle, world: String, ids: Vec<String>, enabl
         let mut skipped = Vec::new();
         for id in ids {
             let Ok(addon) = find_addon(st, &id) else { continue };
-            if enabled && !addon.missing_dependencies.is_empty() {
-                skipped.push(format!("{} (missing dependencies)", addon.name));
-                continue;
-            }
             match st.with_fs(|fs| library::set_enabled(fs, &world, &addon, enabled)) {
                 Ok(()) => changed += 1,
                 Err(e) => skipped.push(format!("{} ({})", addon.name, e.message)),
@@ -681,7 +671,9 @@ fn delete_worker(app: AppHandle) {
         let result = st.with_fs(|fs| {
             // Remove from every world first so no world references a missing pack.
             let ids: HashSet<String> = [addon.uuid.clone()].into_iter().collect();
-            if addon.duplicate_of.is_none() {
+            if let Some(w) = &addon.world {
+                library::remove_ids(fs, w, addon.pack_type, &ids)?;
+            } else if addon.duplicate_of.is_none() {
                 for w in library::world_names(fs)? {
                     library::remove_ids(fs, &w, addon.pack_type, &ids)?;
                 }
@@ -781,7 +773,8 @@ async fn import_addons(
         if !st.cache.lock().scanned {
             full_scan(st)?;
         }
-        let installed = st.cache.lock().addons.clone();
+        // Packs inside a world folder are never import targets.
+        let installed: Vec<Addon> = st.cache.lock().addons.iter().filter(|a| a.world.is_none()).cloned().collect();
         let emitter = app.clone();
         let emit = move |ev: importer::ImportEvent| {
             let _ = emitter.emit("import-progress", ev);

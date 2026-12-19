@@ -25,12 +25,17 @@ export function AddonBadges({ addon }: { addon: Addon }) {
   return (
     <>
       {addon.development && <Badge tone="info">DEV</Badge>}
+      {addon.world && (
+        <Badge tone="info" title={`Stored inside the world folder (${addon.path}), so only this world can use it`}>
+          World pack
+        </Badge>
+      )}
       {addon.isDefault && <Badge tone="neutral">Default</Badge>}
       {addon.duplicateOf && (
         <Badge tone="danger" title="Installed in both the normal and development folders">Duplicate</Badge>
       )}
       {addon.missingDependencies.length > 0 && (
-        <Badge tone="danger">
+        <Badge tone="danger" title="Required packs MCBManager can't find. You can still enable it.">
           {addon.missingDependencies.length} missing dep{addon.missingDependencies.length > 1 ? 's' : ''}
         </Badge>
       )}

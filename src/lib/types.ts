@@ -38,6 +38,8 @@ export interface Addon {
   missingDependencies: string[]
   betaApiDependencies: string[]
   duplicateOf: string | null
+  /** World the pack is stored inside (worlds/<world>/behavior_packs), or null for server-wide packs. */
+  world: string | null
 }
 
 export interface World {

@@ -17,9 +17,10 @@ MCBManager does its best to detect and import addons, but not all addons are pac
   - Generic or placeholder pack names (`BP`, `pack.name`, …) get sensible folder names.
   - Re-importing a newer version **updates the pack in place** and bumps the version in every world that uses it.
 - **Per-world enable/disable** with optimistic, instant toggles.
+- **World packs:** packs stored inside a world folder (`worlds/<world>/behavior_packs`, as worlds exported from the game carry them) are listed for that world.
 - **Per-world subpacks:** pick which subpack (for example a texture resolution or memory tier) each world loads.
 - **Drag-and-drop load order:** reorder enabled packs to control which addon takes precedence.
-- **Problem detection:** missing dependencies, Minecraft beta API usage, addons that need a newer server version, and packs installed in both normal and development folders.
+- **Problem detection** (warnings, never locks): missing dependencies, Minecraft beta API usage, addons that need a newer server version, and packs installed in both normal and development folders.
 - **Development packs:** separate views for `development_behavior_packs` / `development_resource_packs`, plus an option to import straight into them.
 - **Bulk operations:** multi-select, enable/disable/delete selected, enable or delete all custom packs.
 - **Default pack handling:** hide the packs that shipped with your server; bulk actions never touch them.
@@ -49,7 +50,7 @@ Get the latest release for your platform from the [Releases](https://github.com/
 
 **Windows:** SmartScreen may warn on first run. Click *More info* → *Run anyway*.
 **macOS:** the app isn't notarized yet. Right-click the app → *Open* the first time.
-**Linux:** `chmod +x MCBManager_*.AppImage && ./MCBManager_*.AppImage`.
+**Linux:** `chmod +x MCBManager_*.AppImage && ./MCBManager_*.AppImage`. The AppImage needs FUSE 2 (`libfuse2`, or `libfuse2t64` on Ubuntu 24.04 / Linux Mint 22); on Debian, Ubuntu or Mint the `.deb` installs everything it needs instead.
 
 ## Upgrading from 1.x
 

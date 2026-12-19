@@ -142,7 +142,10 @@ export function DetailsDrawer() {
                   {addon.missingDependencies.length > 0 && (
                     <div className="flex gap-3 p-3 rounded-xl bg-danger/10 border border-danger/25 text-sm">
                       <XCircle className="size-4 text-danger shrink-0 mt-0.5" />
-                      <span>Missing {addon.missingDependencies.length} required pack(s). Import them before enabling this one.</span>
+                      <span>
+                        Missing {addon.missingDependencies.length} required pack(s). You can still enable it, but the server
+                        may not load it until they're installed.
+                      </span>
                     </div>
                   )}
                   {!addon.compatible && (
