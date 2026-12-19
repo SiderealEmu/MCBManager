@@ -3,7 +3,7 @@
 Writes ~/.minecraft_addon_manager/config.json pointing at the CI SFTP server,
 and stores the password with Python `keyring` under the same service and
 account names 1.5.1 uses, so each app has to find it in the OS credential
-store (Windows Credential Manager on the runner).
+store (Windows Credential Manager, macOS Keychain or Secret Service on the runner).
 
 Usage: seed_server.py <server_dir> <remote_path> <port> <user> <password>
 """
