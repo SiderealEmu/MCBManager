@@ -41,6 +41,11 @@ def set_dialog_icon(dialog: ctk.CTkToplevel) -> None:
         pass  # Silently fail if icon cannot be loaded
 
 
+def _close_connection_in_background() -> None:
+    """Drop the old SFTP connection without waiting on a transfer that holds it."""
+    threading.Thread(target=server_fs.close, name="mcb-sftp-close", daemon=True).start()
+
+
 class MainWindow(ctk.CTk):
     """Main application window."""
 
@@ -217,7 +222,7 @@ class MainWindow(ctk.CTk):
         self.wait_window(dialog)
 
         if dialog.result:
-            server_fs.close()
+            _close_connection_in_background()
             self._load_server_data(on_complete=self._check_default_packs_detection)
 
     def _set_refresh_ui_state(self, is_refreshing: bool) -> None:
@@ -279,6 +284,22 @@ class MainWindow(ctk.CTk):
             )
         except Exception:
             pass
+
+        if not success:
+            return
+
+        # Show the list first, then fetch icons: over SFTP each icon costs a
+        # few round trips, and the list shouldn't wait for them.
+        try:
+            loaded_addon_manager.prefetch_icons()
+            self.after(0, lambda: self._on_icons_ready(loaded_addon_manager))
+        except Exception:
+            pass
+
+    def _on_icons_ready(self, loaded_addon_manager: AddonManager) -> None:
+        """Put downloaded icons on the cards, if that data is still on screen."""
+        if self.addon_manager is loaded_addon_manager:
+            self.addon_panel.show_downloaded_icons()
 
     def _on_refresh_data_complete(
         self,
@@ -401,10 +422,10 @@ class ServerPathDialog(ctk.CTkToplevel):
         )
         cancel_btn.pack(side="right", padx=5)
 
-        save_btn = ctk.CTkButton(
+        self.save_btn = ctk.CTkButton(
             btn_frame, text="Confirm", width=100, command=self._save
         )
-        save_btn.pack(side="right", padx=5)
+        self.save_btn.pack(side="right", padx=5)
 
     def _create_local_widgets(self) -> None:
         """Create local filesystem connection fields."""
@@ -537,31 +558,80 @@ class ServerPathDialog(ctk.CTkToplevel):
                 messagebox.showerror("Error", "SFTP port must be a number.")
                 return
 
-            is_valid, message = server_fs.validate_sftp_connection(
-                host=host,
-                port=port,
-                username=username,
-                password=password,
-                key_file=key_file,
-                remote_path=remote_path,
-                timeout=config.sftp_timeout,
-            )
-            if not is_valid:
-                messagebox.showerror("SFTP Connection Failed", message)
-                return
+            # Connecting can take as long as the SFTP timeout (or longer while
+            # the server negotiates), so test it off the UI thread.
+            self.save_btn.configure(text="Connecting...", state="disabled")
+            timeout = config.sftp_timeout
 
-            config.connection_type = "sftp"
-            config.sftp_host = host
-            config.sftp_port = port
-            config.sftp_username = username
-            config.sftp_password = password
-            config.sftp_key_file = key_file
-            config.sftp_remote_path = remote_path
-            config.sftp_status_host = status_host
-            self.result = True
-            self.destroy()
+            def check() -> None:
+                try:
+                    result = server_fs.validate_sftp_connection(
+                        host=host,
+                        port=port,
+                        username=username,
+                        password=password,
+                        key_file=key_file,
+                        remote_path=remote_path,
+                        timeout=timeout,
+                    )
+                except Exception as exc:
+                    result = (False, f"SFTP connection failed: {exc}")
+                try:
+                    self.after(
+                        0,
+                        lambda: self._finish_sftp_save(
+                            result,
+                            host,
+                            port,
+                            username,
+                            password,
+                            key_file,
+                            remote_path,
+                            status_host,
+                        ),
+                    )
+                except Exception:
+                    pass  # Dialog was closed while connecting.
+
+            threading.Thread(target=check, name="mcb-sftp-check", daemon=True).start()
             return
 
+        self._save_local()
+
+    def _finish_sftp_save(
+        self,
+        result,
+        host: str,
+        port: int,
+        username: str,
+        password: str,
+        key_file: str,
+        remote_path: str,
+        status_host: str,
+    ) -> None:
+        """Apply SFTP settings once the background connection test finishes."""
+        if not self.winfo_exists():
+            return
+
+        is_valid, message = result
+        if not is_valid:
+            self.save_btn.configure(text="Confirm", state="normal")
+            messagebox.showerror("SFTP Connection Failed", message, parent=self)
+            return
+
+        config.connection_type = "sftp"
+        config.sftp_host = host
+        config.sftp_port = port
+        config.sftp_username = username
+        config.sftp_password = password
+        config.sftp_key_file = key_file
+        config.sftp_remote_path = remote_path
+        config.sftp_status_host = status_host
+        self.result = True
+        self.destroy()
+
+    def _save_local(self) -> None:
+        """Validate and save a local folder connection."""
         path = self.path_entry.get().strip()
         if not path:
             messagebox.showerror("Error", "Please select a server folder.")
@@ -790,7 +860,7 @@ class SettingsDialog(ctk.CTkToplevel):
             )
             if after != before:
                 self._connection_changed = True
-                server_fs.close()
+                _close_connection_in_background()
                 self._refresh_connection_summary()
 
     def _save(self) -> None:

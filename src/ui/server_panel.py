@@ -138,12 +138,19 @@ class ServerPanel(ctk.CTkFrame):
             self.on_configure()
 
     def update_status(self) -> None:
-        """Update just the server status indicator."""
+        """Update just the server status indicator.
+
+        Runs on the UI thread, so it only reads results the background poll
+        already gathered. It must not touch SFTP or the network.
+        """
+        server_exists = self.server_monitor.last_known_server_exists
         if self.server_monitor.is_running:
             self.status_indicator.configure(text="Running", text_color="#00C853")
         elif not config.is_server_configured():
             self.status_indicator.configure(text="Not Configured", text_color="#FFC107")
-        elif not self.server_monitor.server_exists():
+        elif server_exists is None:
+            self.status_indicator.configure(text="Checking...", text_color="gray")
+        elif not server_exists:
             self.status_indicator.configure(text="Server Not Found", text_color="gray")
         else:
             self.status_indicator.configure(text="Stopped", text_color="#FF5252")
@@ -221,9 +228,14 @@ class ServerPanel(ctk.CTkFrame):
         try:
             is_running = self.server_monitor.check_status()
             self._pending_monitor_result = is_running
-            # Schedule UI update on main thread
+        except Exception:
+            pass
+
+        # Schedule UI update on main thread
+        try:
             self.after(0, self._update_status_from_result)
         except Exception:
+            # Window is closing.
             self._monitor_in_progress = False
 
     def _update_status_from_result(self) -> None:
@@ -231,8 +243,14 @@ class ServerPanel(ctk.CTkFrame):
         self._monitor_in_progress = False
         self.update_status()
 
+        # In SFTP mode the poll already asked the server for its status, so
+        # reuse that instead of sending a second query.
+        sftp_status = self.server_monitor.last_query_status
+        if sftp_status is not None and sftp_status.online:
+            self._pending_version_result = sftp_status
+            self._update_version_from_result()
         # Query server version in background if running and not already querying
-        if self.server_monitor.is_running and not self._query_in_progress:
+        elif self.server_monitor.is_running and not self._query_in_progress:
             self._query_in_progress = True
             thread = threading.Thread(
                 target=self._query_version_background, daemon=True
@@ -250,11 +268,15 @@ class ServerPanel(ctk.CTkFrame):
     def _query_version_background(self) -> None:
         """Query server version in background thread."""
         try:
-            status = self.status_query.query()
-            self._pending_version_result = status
-            # Schedule UI update on main thread
+            self._pending_version_result = self.status_query.query()
+        except Exception:
+            self._pending_version_result = None
+
+        # Schedule UI update on main thread
+        try:
             self.after(0, self._update_version_from_result)
         except Exception:
+            # Window is closing.
             self._query_in_progress = False
 
     def _update_version_from_result(self) -> None:

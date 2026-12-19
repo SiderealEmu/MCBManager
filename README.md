@@ -2,87 +2,116 @@
 
 ![MCBManager](assets/MCBManager.png)
 
-A desktop application for managing Minecraft Bedrock Dedicated Server addons. Provides a GUI for importing, enabling, disabling, and deleting behavior and resource packs. No longer do you have to unzip addons manually, input pack_id or versions! Just download addons, put them all in a folder, and MCBManager will handle the rest!
+A fast, good-looking desktop app for managing addons on a **Minecraft Bedrock Dedicated Server**. Import, enable, order and delete behavior and resource packs, on a local server folder or over SFTP. No more unzipping addons by hand or copying `pack_id`s and versions into world JSON files: drop your addons in and MCBManager handles the rest.
+
+> **2.0 is a full rewrite.** The Python/Tk app has been replaced by a native [Tauri](https://tauri.app) app: a Rust backend with a React interface. Downloads are about 8 MB, it starts instantly and it uses far less memory. Your existing settings in `~/.minecraft_addon_manager/config.json` carry over.
 
 ## IMPORTANT NOTE
 
-MCBManager does its best with detecting and importing addons. However, not all addons are created equal. I am actively working on improving the detection and import process. If you encounter issues with importing addons, please report them on the [Issues Page](https://github.com/SiderealEmu/MCBManager/issues).
+MCBManager does its best to detect and import addons, but not all addons are packaged the same way. If an addon doesn't import correctly, please report it on the [Issues page](https://github.com/SiderealEmu/MCBManager/issues).
 
 ## Features
 
-- Import addons from `.mcaddon`, `.mcpack`, and `.zip` files
-- Enable/disable behavior and resource packs per world
-- Pack load order prioritization - Reorder enabled packs to control which addons take precedence
-- Bulk operations for managing multiple addons
-- Server status monitoring
-- Search and filter installed addons
-- Addon Dependency Detection
-- Addon/server Version compatibility checking
-- Local and SFTP server file management
+- **Import anything:** `.mcaddon`, `.mcpack`, `.zip`, pack folders, or a folder full of addon files. Several at once, or drag them straight onto the window.
+  - Nested `.mcpack`s inside `.mcaddon`s are unpacked automatically.
+  - Generic or placeholder pack names (`BP`, `pack.name`, …) get sensible folder names.
+  - Re-importing a newer version **updates the pack in place** and bumps the version in every world that uses it.
+- **Per-world enable/disable** with optimistic, instant toggles.
+- **Drag-and-drop load order:** reorder enabled packs to control which addon takes precedence.
+- **Problem detection:** missing dependencies, Minecraft beta API usage, addons that need a newer server version, and packs installed in both normal and development folders.
+- **Development packs:** separate views for `development_behavior_packs` / `development_resource_packs`, plus an option to import straight into them.
+- **Bulk operations:** multi-select, enable/disable/delete selected, enable or delete all custom packs.
+- **Default pack handling:** hide the packs that shipped with your server; bulk actions never touch them.
+- **Live server status:** native Bedrock ping (version, players, latency, MOTD) and local process detection. Changes are locked while the server runs, so files aren't modified while in use.
+- **Server overview:** worlds, enabled pack counts, and all `server.properties` values.
+- **Local or SFTP:** key, agent or password auth, resumable uploads, and large packs uploaded as a single archive and extracted remotely. Passwords are stored in your OS keychain.
+- Search, Minecraft `§` color codes rendered in names, dark/light/system themes, keyboard shortcuts, update checks.
 
-### Future Plans
+### Future plans
 
 - Manage multiple servers
-- Addon Performance Metrics (This might be a stretch, but it's worth exploring)
+- Addon performance metrics
 
-### Pipe Dreams
-If this takes off and does well, I'll look into adapting this project into an actual Minecraft Bedrock Server Launcher. Meaning that it can spin up servers, Manage Servers beyond just addons (Users, Worlds, etc.), Logging, Statistics, and more!
+### Pipe dreams
 
-## Requirements
+If this takes off, I'll look at turning MCBManager into a full Bedrock server launcher: spinning up servers, managing users and worlds, logging, statistics and more.
 
-- Python 3.8+ (when running from source)
-- Bedrock server files accessible either:
-  - Locally on the same machine, or
-  - Over SFTP (host, credentials, and remote server root path)
+## Download
 
-### Download (Recommended)
+Get the latest release for your platform from the [Releases](https://github.com/SiderealEmu/MCBManager/releases) page:
 
-Download the latest release for your platform from the [Releases](https://github.com/SiderealEmu/MCBManager/releases) page:
+| Platform | File |
+| --- | --- |
+| Windows | `MCBManager_x.y.z_x64-setup.exe` (installer) or `.msi` |
+| macOS | `MCBManager_x.y.z_aarch64.dmg` (Apple Silicon) or `_x64.dmg` (Intel) |
+| Linux | `.AppImage`, `.deb` or `.rpm` |
 
-- **Windows:** `MCBManager-windows.exe` (Primary Development)
-- **macOS:** `MCBManager-macos.dmg` (Little Testing)
-- **Linux:** `MCBManager-linux.bin` (Untested)
+**Windows:** SmartScreen may warn on first run. Click *More info* → *Run anyway*.
+**macOS:** the app isn't notarized yet. Right-click the app → *Open* the first time.
+**Linux:** `chmod +x MCBManager_*.AppImage && ./MCBManager_*.AppImage`.
 
-Simply download and run the executable. No installation required.
+## Keyboard shortcuts
 
-#### Platform Notes
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl/⌘ + K` | Search packs |
+| `Ctrl/⌘ + I` | Import addons |
+| `F5` / `Ctrl/⌘ + R` | Refresh |
+| `Ctrl/⌘ + ,` | Settings |
+| `Esc` | Close panel / dialog |
 
-**Windows:** You may see a SmartScreen warning on first run. Click "More info" → "Run anyway".
+## Building from source
 
-**macOS:** Double-click the `.dmg` file to mount it, then drag the app to your Applications folder. You may need to allow the app in System Preferences → Security & Privacy on first run.
+Requirements: [Node.js](https://nodejs.org) 20+, [Rust](https://rustup.rs) (stable), and the [Tauri system dependencies](https://v2.tauri.app/start/prerequisites/) for your OS.
 
-**Linux:** Make the file executable before running:
+On Debian/Ubuntu:
+
 ```bash
-chmod +x MCBManager-linux.bin
-./MCBManager-linux.bin
+sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libsecret-1-dev libdbus-1-dev
 ```
 
-### From Source
-
-Requires Python 3.8+ and Minecraft Bedrock Dedicated Server.
+On immutable distros (Bazzite, Silverblue, SteamOS…), install those inside a distrobox/toolbox container rather than on the host.
 
 ```bash
-# Clone the repository
 git clone https://github.com/SiderealEmu/MCBManager.git
 cd MCBManager
-
-# Install dependencies
-pip install -r requirements.txt
-
-# Run the application
-python main.py
+npm install
+npm run dev        # run the app with hot reload
+npm run build      # produce installers in src-tauri/target/release/bundle
 ```
 
-## Getting Started
+Other useful commands:
 
-1. Launch MCBManager
-2. On first run, configure a server connection (Local folder path or SFTP)
-3. Confirmation window will popup asking for confirmation if you've already installed custom addons
-4. Start importing and managing your addons
+```bash
+npm run dev:web                                # UI only, in a browser, with a mock backend
+npm run typecheck                              # TypeScript checks
+cargo test --manifest-path src-tauri/Cargo.toml  # backend tests
+```
+
+### Project layout
+
+```
+src/               React + TypeScript UI (Tailwind CSS, Motion, dnd-kit)
+src/dev/mock.ts    Fake backend used by `npm run dev:web`
+src-tauri/src/     Rust backend
+  config.rs        Settings (same file/keys as 1.x) + OS keychain
+  fs.rs            Local and SFTP server file access
+  library.rs       Pack scanning, world pack lists, load order
+  importer.rs      .mcaddon/.mcpack/.zip/folder import
+  status.rs        Bedrock RakNet ping, server.properties, process detection
+  lib.rs           App state and the commands the UI calls
+```
+
+## Getting started
+
+1. Launch MCBManager.
+2. Connect your server: pick the local server folder, or enter SFTP details and the remote server path.
+3. If packs are already installed, tell MCBManager whether they came with the server (they'll be hidden as defaults) or are your own.
+4. Drop in addons and start enabling them per world.
 
 ## Configuration
 
-Configuration is stored in `~/.minecraft_addon_manager/config.json`.
+Settings are stored in `~/.minecraft_addon_manager/config.json`. The SFTP password is kept in the OS credential store (Keychain, Windows Credential Manager, or Secret Service).
 
 ## Support
 

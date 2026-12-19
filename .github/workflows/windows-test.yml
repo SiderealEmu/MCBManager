@@ -1,0 +1,213 @@
+name: Windows tests
+
+# Builds and tests MCBManager on a Windows runner: unit tests, the PyInstaller
+# and Tauri builds, SFTP against a throwaway local server, and a real launch of
+# each app that fails if its window stops responding.
+#
+# Run it on any branch, tag or commit from the Actions tab ("Run workflow"),
+# or with: gh workflow run windows-test.yml -f refs="main,some-branch"
+# The test helpers always come from the commit that holds this workflow, so
+# older branches without a ci/ folder can be tested too.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      refs:
+        description: "Comma-separated branches, tags or SHAs to test (empty: the selected branch)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-test-${{ github.event.pull_request.number || github.ref }}-${{ inputs.refs }}
+  cancel-in-progress: true
+
+env:
+  SFTP_USER: mcb
+  # A throwaway password for the local test server only. It has a space and a
+  # non-ASCII letter to catch encoding bugs; no colon (MCB_SFTP_TEST splits on it).
+  SFTP_PASSWORD: "ci only pässword!"
+  PYTHONUTF8: "1"
+
+jobs:
+  refs:
+    runs-on: ubuntu-latest
+    outputs:
+      list: ${{ steps.pick.outputs.list }}
+    steps:
+      - id: pick
+        env:
+          INPUT: ${{ inputs.refs }}
+          DEFAULT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, os
+          refs = [r.strip() for r in os.environ.get("INPUT", "").split(",") if r.strip()]
+          print("list=" + json.dumps(refs or [os.environ["DEFAULT"]]))
+          EOF
+
+  python:
+    name: Python app (${{ matrix.ref }})
+    needs: refs
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: ${{ fromJSON(needs.refs.outputs.list) }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tools
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          path: app
+
+      - id: has
+        run: |
+          "python=$(Test-Path app/requirements.txt)".ToLower() >> $env:GITHUB_OUTPUT
+          "tests=$(Test-Path app/tests)".ToLower() >> $env:GITHUB_OUTPUT
+
+      - uses: actions/setup-python@v5
+        if: steps.has.outputs.python == 'true'
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        if: steps.has.outputs.python == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r app/requirements.txt pytest pyinstaller paramiko keyring
+
+      - name: Unit tests
+        if: steps.has.outputs.tests == 'true'
+        working-directory: app
+        run: python -m pytest -v tests
+
+      - name: SFTP checks against the local server
+        if: steps.has.outputs.python == 'true'
+        working-directory: app
+        run: |
+          . ../tools/ci/start_servers.ps1
+          python ../tools/ci/python_sftp_check.py "$env:SFTP_PASSWORD"
+
+      - name: Build with PyInstaller
+        if: steps.has.outputs.python == 'true'
+        working-directory: app
+        run: pyinstaller --onefile --windowed --name MCBManager --add-data "assets;assets" --collect-all customtkinter main.py
+
+      - name: Launch the app against a slow SFTP server
+        if: steps.has.outputs.python == 'true'
+        run: ./tools/ci/run_smoke.ps1 -Exe app/dist/MCBManager.exe -Label python
+
+      - name: Show server logs and screenshot
+        if: always() && steps.has.outputs.python == 'true'
+        run: ./tools/ci/dump_logs.ps1
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.has.outputs.python == 'true'
+        with:
+          name: windows-python-${{ strategy.job-index }}
+          path: |
+            ${{ runner.temp }}/mcb-logs/
+            app/dist/MCBManager.exe
+          if-no-files-found: ignore
+
+  tauri:
+    name: Tauri app (${{ matrix.ref }})
+    needs: refs
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: ${{ fromJSON(needs.refs.outputs.list) }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tools
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          path: app
+
+      - id: has
+        run: |
+          "tauri=$(Test-Path app/src-tauri/Cargo.toml)".ToLower() >> $env:GITHUB_OUTPUT
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.has.outputs.tauri == 'true'
+      - uses: swatinem/rust-cache@v2
+        if: steps.has.outputs.tauri == 'true'
+        with:
+          workspaces: app/src-tauri
+          cache-on-failure: true
+      - uses: actions/setup-node@v4
+        if: steps.has.outputs.tauri == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: actions/setup-python@v5
+        if: steps.has.outputs.tauri == 'true'
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        if: steps.has.outputs.tauri == 'true'
+        run: |
+          pip install paramiko keyring websocket-client
+          cd app; npm ci
+
+      - name: Type check
+        if: steps.has.outputs.tauri == 'true'
+        working-directory: app
+        run: npm run typecheck
+
+      - name: Rust unit tests
+        if: steps.has.outputs.tauri == 'true'
+        run: cargo test --manifest-path app/src-tauri/Cargo.toml
+
+      - name: Rust SFTP round trip against the local server
+        if: steps.has.outputs.tauri == 'true'
+        run: |
+          . ./tools/ci/start_servers.ps1
+          # Its own folder: the test deletes behavior_packs/ and worlds/ when done.
+          New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP "mcb-server\roundtrip") | Out-Null
+          $env:MCB_SFTP_TEST = "127.0.0.1:2222:$($env:SFTP_USER):$($env:SFTP_PASSWORD):$($env:MCB_REMOTE)/roundtrip"
+          cargo test --manifest-path app/src-tauri/Cargo.toml -- --ignored sftp_roundtrip --nocapture
+
+      - name: Build installers
+        if: steps.has.outputs.tauri == 'true'
+        working-directory: app
+        run: npx tauri build
+
+      - name: Launch the app against a slow SFTP server
+        if: steps.has.outputs.tauri == 'true'
+        run: ./tools/ci/run_smoke.ps1 -Exe app/src-tauri/target/release/mcbmanager.exe -Label tauri
+
+      - name: Show server logs and screenshot
+        if: always() && steps.has.outputs.tauri == 'true'
+        run: ./tools/ci/dump_logs.ps1
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.has.outputs.tauri == 'true'
+        with:
+          name: windows-tauri-${{ strategy.job-index }}
+          path: |
+            ${{ runner.temp }}/mcb-logs/
+            app/src-tauri/target/release/bundle/msi/*.msi
+            app/src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: ignore

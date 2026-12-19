@@ -1,21 +1,13 @@
-"""Version and build information shown in the app.
+"""Version and build information shown in the Python app.
 
-Release builds get a generated ``src/_build_info.py`` (written by
-``scripts/write_build_info.py`` in the build workflow). When running from a
-source checkout, the git commit is read instead. Anything else shows "dev".
+Release builds are made from the Tauri app now, so this only covers
+running the Python app from source: it shows the git commit it runs from.
 """
 
 import subprocess
 from pathlib import Path
 
 from . import __version__
-
-try:  # Written at build time; not committed.
-    from ._build_info import BUILD_COMMIT, BUILD_DATE, BUILD_NUMBER  # type: ignore
-except ImportError:  # pragma: no cover - depends on environment
-    BUILD_NUMBER = ""
-    BUILD_COMMIT = ""
-    BUILD_DATE = ""
 
 
 def _git_commit() -> str:
@@ -36,33 +28,20 @@ def _git_commit() -> str:
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
-def _resolve_commit() -> str:
-    return BUILD_COMMIT or _git_commit()
-
-
 APP_VERSION = __version__
-COMMIT = _resolve_commit()
+COMMIT = _git_commit()
 
 
 def build_label() -> str:
-    """Short build label, e.g. "build 42 (1b022da)", "build 1b022da" or "dev build"."""
-    if BUILD_NUMBER and COMMIT:
-        return f"build {BUILD_NUMBER} ({COMMIT})"
-    if BUILD_NUMBER:
-        return f"build {BUILD_NUMBER}"
-    if COMMIT:
-        return f"dev build ({COMMIT})"
-    return "dev build"
+    """Short build label, e.g. "dev build (1b022da)" or "dev build"."""
+    return f"dev build ({COMMIT})" if COMMIT else "dev build"
 
 
 def version_label() -> str:
-    """Version plus build, e.g. "v1.5.1 · build 42 (1b022da)"."""
+    """Version plus build, e.g. "v1.5.1 · dev build (1b022da)"."""
     return f"v{APP_VERSION} \u00b7 {build_label()}"
 
 
 def full_version_text() -> str:
-    """Multi-part text for the Settings/About area."""
-    text = f"Version {APP_VERSION}, {build_label()}"
-    if BUILD_DATE:
-        text += f"\nBuilt {BUILD_DATE}"
-    return text
+    """Text for the Settings dialog."""
+    return f"Version {APP_VERSION}, {build_label()}"
