@@ -56,6 +56,7 @@ Get the latest release for your platform from the [Releases](https://github.com/
 1.5.1 checks for updates on startup and will offer 2.0. It opens the release page; download the file for your platform from the table above and install it.
 
 - Your settings carry over: the connection, server path, default packs and theme are read from the same `~/.minecraft_addon_manager/config.json`, and the saved SFTP password is read from the same OS keychain entry.
+- **macOS:** the first time 2.0 reads that password, macOS asks whether MCBManager may use it, because 1.x saved it. Enter your Mac login password and click **Always Allow**; it won't ask again.
 - 2.0 is installed as a normal app, so the old single-file `MCBManager.exe` / `MCBManager-linux.bin` / `.dmg` can simply be deleted once 2.0 is running.
 - The version and build you're running are shown under the app name in the sidebar and in **Settings → About**.
 
