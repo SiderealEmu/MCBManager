@@ -83,12 +83,19 @@ jobs:
               xvfb-run -a -s "-screen 0 1280x820x24" ci/unix_checks.sh linux'
           else
             # Python keyring saves its Keychain item for python only, so the
-            # app reading it gets a one-time "allow" prompt on a real Mac (and
-            # so does `security` changing it). A runner can't click that, so
-            # store the item ourselves, readable by any app, with the same
-            # service and account names 1.5.1 uses.
+            # app reading it gets a one-time "allow" prompt on a real Mac. A
+            # runner can't click that, so store the item ourselves, in a CI
+            # keychain whose partition list lets unsigned apps read it, with
+            # the same service and account names 1.5.1 uses.
             MCB_SEED_NO_KEYRING=1 SMOKE_SERVERS_ONLY=1 ci/smoke_unix.sh x x
-            security add-generic-password -A -s MCBManager -a sftp_password -w "$SFTP_PASSWORD"
+            kc="$RUNNER_TEMP/mcb-ci.keychain-db"
+            security create-keychain -p ci "$kc"
+            security set-keychain-settings "$kc"
+            security unlock-keychain -p ci "$kc"
+            security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+            security default-keychain -s "$kc"
+            security add-generic-password -A -s MCBManager -a sftp_password -w "$SFTP_PASSWORD" "$kc"
+            security set-generic-password-partition-list -S "apple-tool:,apple:,unsigned:" -s MCBManager -k ci "$kc" >/dev/null
             ci/unix_checks.sh macos
           fi
 
