@@ -10,6 +10,7 @@ import customtkinter as ctk
 from PIL import Image, ImageTk
 
 from ..addon import Addon, AddonManager, PackType
+from ..build_info import APP_VERSION, full_version_text, version_label
 from ..config import config
 from ..server import ServerMonitor, ServerProperties, server_fs
 from ..updater import check_for_updates, check_for_updates_async, open_release_url, UpdateInfo
@@ -47,7 +48,7 @@ class MainWindow(ctk.CTk):
         super().__init__()
 
         # Configure window
-        self.title("MCBManager")
+        self.title(f"MCBManager v{APP_VERSION}")
         self.geometry(f"{config.window_width}x{config.window_height}")
         self.minsize(900, 600)
 
@@ -164,6 +165,15 @@ class MainWindow(ctk.CTk):
             font=ctk.CTkFont(size=16, weight="bold"),
         )
         title_label.grid(row=0, column=0, padx=15, pady=8)
+
+        # Version and build, so users can tell which build they are running
+        self.version_label = ctk.CTkLabel(
+            self.menu_frame,
+            text=version_label(),
+            font=ctk.CTkFont(size=11),
+            text_color="gray",
+        )
+        self.version_label.grid(row=0, column=1, padx=(0, 10), pady=8, sticky="w")
 
         # Settings button
         self.settings_btn = ctk.CTkButton(
@@ -594,7 +604,7 @@ class SettingsDialog(ctk.CTkToplevel):
         self._connection_changed = False
 
         self.title("Settings")
-        self.geometry("450x580")
+        self.geometry("450x630")
         self.resizable(False, False)
 
         # Set window icon
@@ -607,7 +617,7 @@ class SettingsDialog(ctk.CTkToplevel):
         # Center on parent
         self.update_idletasks()
         x = parent.winfo_x() + (parent.winfo_width() - 450) // 2
-        y = parent.winfo_y() + (parent.winfo_height() - 580) // 2
+        y = parent.winfo_y() + (parent.winfo_height() - 630) // 2
         self.geometry(f"+{x}+{y}")
 
         self._create_widgets()
@@ -696,6 +706,15 @@ class SettingsDialog(ctk.CTkToplevel):
             command=self._check_for_updates,
         )
         self.check_now_btn.pack(anchor="w", padx=20, pady=(5, 0))
+
+        version_info = ctk.CTkLabel(
+            self,
+            text=full_version_text(),
+            font=ctk.CTkFont(size=11),
+            text_color="gray",
+            justify="left",
+        )
+        version_info.pack(anchor="w", padx=20, pady=(5, 0))
 
         # Default packs section
         default_label = ctk.CTkLabel(
