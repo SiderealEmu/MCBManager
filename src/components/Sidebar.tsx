@@ -3,6 +3,7 @@ import { Box, ChevronDown, Code2, Download, Globe2, Moon, Palette, Server, Setti
 import type { ReactNode } from 'react'
 import logo from '../assets/logo.png'
 import { api } from '../lib/api'
+import { versionLabel } from '../lib/buildInfo'
 import { packsForView, useStore, type View } from '../lib/store'
 import type { ServerStatus } from '../lib/types'
 import { cx } from './ui'
@@ -196,6 +197,9 @@ export function Sidebar() {
           >
             {settings && dark ? <Sun className="size-4" /> : <Moon className="size-4" />}
           </button>
+        </div>
+        <div className="px-3 text-[11px] text-faint truncate select-text" title="App version and build">
+          {versionLabel()}
         </div>
       </div>
     </aside>

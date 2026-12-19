@@ -7,6 +7,7 @@ import { useStore } from '../lib/store'
 import { AddonIcon } from './AddonIcon'
 import { ConnectionForm } from './ConnectionForm'
 import { Badge, Button, Checkbox, Input, Modal, Segmented, Switch, cx } from './ui'
+import { buildInfo, buildLabel } from '../lib/buildInfo'
 
 type Tab = 'general' | 'connection' | 'defaults' | 'about'
 
@@ -166,7 +167,10 @@ export function SettingsDialog() {
             <div className="space-y-5">
               <div>
                 <div className="text-2xl font-semibold tracking-tight">MCBManager</div>
-                <div className="text-sm text-muted">Version {version}</div>
+                <div className="text-sm text-muted select-text">
+                  Version {version || buildInfo.version} · {buildLabel()}
+                </div>
+                <div className="text-xs text-faint">Built {buildInfo.date}</div>
               </div>
               <p className="text-sm text-muted leading-relaxed">
                 Import, enable and order behavior and resource packs on Minecraft Bedrock Dedicated Servers, locally or over SFTP.
