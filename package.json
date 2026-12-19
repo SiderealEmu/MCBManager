@@ -1,7 +1,7 @@
 {
   "name": "mcbmanager",
   "productName": "MCBManager",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "A fast, beautiful addon manager for Minecraft Bedrock Dedicated Servers.",
   "author": "SiderealEmu",
   "license": "MIT",
