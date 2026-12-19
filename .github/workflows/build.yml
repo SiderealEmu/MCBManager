@@ -4,140 +4,94 @@ on:
   push:
     tags:
       - "v*"
+  pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
-  build-windows:
-    runs-on: windows-latest
+  test:
+    runs-on: ubuntu-22.04
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: "pip"
-
-      - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install pyinstaller
-
-      - name: Create Windows icon
-        run: |
-          python -c "from PIL import Image; img = Image.open('assets/MCBManagerIcon.png'); img.save('assets/MCBManagerIcon.ico', format='ICO', sizes=[(16,16), (32,32), (48,48), (64,64), (128,128), (256,256)])"
-
-      - name: Build executable
-        run: |
-          pyinstaller --onefile --windowed --name MCBManager --icon assets/MCBManagerIcon.ico --add-data "assets;assets" --collect-all customtkinter main.py
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: MCBManager-windows.exe
-          path: dist/MCBManager.exe
-
-  build-linux:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: "pip"
-
+      - uses: actions/checkout@v4
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-tk
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libsecret-1-dev libdbus-1-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build:web
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
 
-      - name: Install Python dependencies
+  build:
+    needs: test
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            args: ""
+          - platform: ubuntu-22.04
+            args: ""
+          - platform: macos-latest
+            args: "--target aarch64-apple-darwin"
+          - platform: macos-latest
+            args: "--target x86_64-apple-darwin"
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'ubuntu-22.04'
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install pyinstaller
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libsecret-1-dev libdbus-1-dev patchelf
 
-      - name: Build executable
-        run: |
-          pyinstaller --onefile --windowed --name MCBManager --add-data "assets:assets" --collect-all customtkinter main.py
-          mv dist/MCBManager dist/MCBManager-linux.bin
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
-      - name: Upload artifact
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+          releaseName: "MCBManager ${{ github.ref_name }}"
+          releaseBody: "See the assets below to download MCBManager for your platform."
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}
+
+      - name: Upload bundles (manual runs)
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: actions/upload-artifact@v4
         with:
-          name: MCBManager-linux.bin
-          path: dist/MCBManager-linux.bin
-
-  build-macos:
-    runs-on: macos-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: "pip"
-
-      - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install pyinstaller
-
-      - name: Create macOS icon
-        run: |
-          mkdir -p MCBManagerIcon.iconset
-          sips -z 16 16 assets/MCBManagerIcon.png --out MCBManagerIcon.iconset/icon_16x16.png
-          sips -z 32 32 assets/MCBManagerIcon.png --out MCBManagerIcon.iconset/icon_16x16@2x.png
-          sips -z 32 32 assets/MCBManagerIcon.png --out MCBManagerIcon.iconset/icon_32x32.png
-          sips -z 64 64 assets/MCBManagerIcon.png --out MCBManagerIcon.iconset/icon_32x32@2x.png
-          sips -z 128 128 assets/MCBManagerIcon.png --out MCBManagerIcon.iconset/icon_128x128.png
-          sips -z 256 256 assets/MCBManagerIcon.png --out MCBManagerIcon.iconset/icon_128x128@2x.png
-          sips -z 256 256 assets/MCBManagerIcon.png --out MCBManagerIcon.iconset/icon_256x256.png
-          sips -z 512 512 assets/MCBManagerIcon.png --out MCBManagerIcon.iconset/icon_256x256@2x.png
-          sips -z 512 512 assets/MCBManagerIcon.png --out MCBManagerIcon.iconset/icon_512x512.png
-          sips -z 1024 1024 assets/MCBManagerIcon.png --out MCBManagerIcon.iconset/icon_512x512@2x.png
-          iconutil -c icns MCBManagerIcon.iconset
-
-      - name: Build macOS app bundle
-        run: |
-          pyinstaller --windowed --name MCBManager --icon MCBManagerIcon.icns --add-data "assets:assets" --collect-all customtkinter main.py
-
-      - name: Create DMG
-        run: |
-          hdiutil create -volname "MCBManager" -srcfolder "dist/MCBManager.app" -ov -format UDZO "MCBManager-macos.dmg"
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: MCBManager-macos.dmg
-          path: MCBManager-macos.dmg
-
-  release:
-    needs: [build-windows, build-linux, build-macos]
-    runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/')
-    permissions:
-      contents: write
-
-    steps:
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-
-      - name: Create Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            artifacts/MCBManager-windows.exe/MCBManager.exe
-            artifacts/MCBManager-linux.bin/MCBManager-linux.bin
-            artifacts/MCBManager-macos.dmg/MCBManager-macos.dmg
-          generate_release_notes: true
+          name: MCBManager-${{ matrix.platform }}-${{ strategy.job-index }}
+          path: |
+            src-tauri/target/**/release/bundle/**/*.exe
+            src-tauri/target/**/release/bundle/**/*.msi
+            src-tauri/target/**/release/bundle/**/*.dmg
+            src-tauri/target/**/release/bundle/**/*.AppImage
+            src-tauri/target/**/release/bundle/**/*.deb
+            src-tauri/target/**/release/bundle/**/*.rpm

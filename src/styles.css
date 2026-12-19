@@ -1,0 +1,136 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg: #f3f4f7;
+  --surface: #ffffff;
+  --surface-2: #f8f9fb;
+  --surface-3: #eceef2;
+  --line: rgb(15 23 42 / 0.09);
+  --line-strong: rgb(15 23 42 / 0.16);
+  --fg: #0f1729;
+  --muted: #5a6478;
+  --faint: #97a1b3;
+  --accent: #16a34a;
+  --accent-strong: #15803d;
+  --accent-fg: #ffffff;
+  --danger: #dc2626;
+  --warn: #d97706;
+  --info: #2563eb;
+  --bp: #7c3aed;
+  --rp: #0891b2;
+  --shadow: 0 1px 2px rgb(15 23 42 / 0.06), 0 8px 24px -12px rgb(15 23 42 / 0.18);
+  color-scheme: light;
+}
+
+.dark {
+  --bg: #0a0c10;
+  --surface: #11141a;
+  --surface-2: #161a21;
+  --surface-3: #1e232c;
+  --line: rgb(255 255 255 / 0.07);
+  --line-strong: rgb(255 255 255 / 0.13);
+  --fg: #e8eaf0;
+  --muted: #8c95a8;
+  --faint: #596174;
+  --accent: #4ade80;
+  --accent-strong: #22c55e;
+  --accent-fg: #04220f;
+  --danger: #f87171;
+  --warn: #fbbf24;
+  --info: #60a5fa;
+  --bp: #a78bfa;
+  --rp: #22d3ee;
+  --shadow: 0 1px 0 rgb(255 255 255 / 0.03) inset, 0 12px 32px -16px rgb(0 0 0 / 0.7);
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
+  --color-accent-fg: var(--accent-fg);
+  --color-danger: var(--danger);
+  --color-warn: var(--warn);
+  --color-info: var(--info);
+  --color-bp: var(--bp);
+  --color-rp: var(--rp);
+  --shadow-card: var(--shadow);
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-feature-settings: "cv11", "ss01";
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+input,
+textarea,
+.selectable {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 99px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  outline-offset: 2px;
+}
+
+/* Minecraft formatting colors (§ codes) */
+.mc-0 { color: #000000 } .mc-1 { color: #0000aa } .mc-2 { color: #00aa00 } .mc-3 { color: #00aaaa }
+.mc-4 { color: #aa0000 } .mc-5 { color: #aa00aa } .mc-6 { color: #ffaa00 } .mc-7 { color: #aaaaaa }
+.mc-8 { color: #555555 } .mc-9 { color: #5555ff } .mc-a { color: #55ff55 } .mc-b { color: #55ffff }
+.mc-c { color: #ff5555 } .mc-d { color: #ff55ff } .mc-e { color: #ffff55 } .mc-f { color: #ffffff }
+.mc-g { color: #ddd605 }
+:root:not(.dark) .mc-f, :root:not(.dark) .mc-e, :root:not(.dark) .mc-a, :root:not(.dark) .mc-b { filter: brightness(0.62) saturate(1.4) }
+:root.dark .mc-0 { color: #6b7280 }
+
+.grid-glow {
+  background-image:
+    radial-gradient(600px 300px at 15% -10%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 70%),
+    radial-gradient(500px 260px at 110% 10%, color-mix(in srgb, var(--bp) 10%, transparent), transparent 70%);
+}
