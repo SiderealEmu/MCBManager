@@ -17,6 +17,7 @@ MCBManager does its best to detect and import addons, but not all addons are pac
   - Generic or placeholder pack names (`BP`, `pack.name`, …) get sensible folder names.
   - Re-importing a newer version **updates the pack in place** and bumps the version in every world that uses it.
 - **Per-world enable/disable** with optimistic, instant toggles.
+- **Per-world subpacks:** pick which subpack (for example a texture resolution or memory tier) each world loads.
 - **Drag-and-drop load order:** reorder enabled packs to control which addon takes precedence.
 - **Problem detection:** missing dependencies, Minecraft beta API usage, addons that need a newer server version, and packs installed in both normal and development folders.
 - **Development packs:** separate views for `development_behavior_packs` / `development_resource_packs`, plus an option to import straight into them.
@@ -49,6 +50,14 @@ Get the latest release for your platform from the [Releases](https://github.com/
 **Windows:** SmartScreen may warn on first run. Click *More info* → *Run anyway*.
 **macOS:** the app isn't notarized yet. Right-click the app → *Open* the first time.
 **Linux:** `chmod +x MCBManager_*.AppImage && ./MCBManager_*.AppImage`.
+
+## Upgrading from 1.x
+
+1.5.1 checks for updates on startup and will offer 2.0. It opens the release page; download the file for your platform from the table above and install it.
+
+- Your settings carry over: the connection, server path, default packs and theme are read from the same `~/.minecraft_addon_manager/config.json`, and the saved SFTP password is read from the same OS keychain entry.
+- 2.0 is installed as a normal app, so the old single-file `MCBManager.exe` / `MCBManager-linux.bin` / `.dmg` can simply be deleted once 2.0 is running.
+- The version and build you're running are shown under the app name in the sidebar and in **Settings → About**.
 
 ## Keyboard shortcuts
 
